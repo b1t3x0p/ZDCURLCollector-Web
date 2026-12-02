@@ -1,46 +1,20 @@
 """
 Shared Apify API client with automatic multi-token failover.
-Supports APIFY_TOKENS (comma-separated) plus numbered env vars
-(APIFY_TOKEN, APIFY_TOKEN_2, APIFY_TOKEN_3, APIFY_TOKEN_BACKUP).
+Delegates token discovery to the central configuration layer (app.utils.config).
 Never logs or exposes raw tokens.
 """
 
 import logging
-import os
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
+from app.utils.config import get_apify_tokens
 from app.utils.security import sanitize_error_message
 
 logger = logging.getLogger(__name__)
 
 _FAILOVER_STATUSES = {401, 402, 403, 429}
-
-
-def get_apify_tokens(*preferred_env_keys: str) -> list[str]:
-    """Collect unique non-empty Apify tokens from preferred env vars, pool, and defaults."""
-    tokens: list[str] = []
-    seen: set[str] = set()
-
-    def _add(val: str) -> None:
-        cleaned = (val or "").strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            tokens.append(cleaned)
-
-    for key in preferred_env_keys:
-        _add(os.getenv(key, ""))
-
-    raw_pool = os.getenv("APIFY_TOKENS", "")
-    if raw_pool:
-        for part in raw_pool.split(","):
-            _add(part)
-
-    for key in ("APIFY_TOKEN", "APIFY_TOKEN_2", "APIFY_TOKEN_3", "APIFY_TOKEN_BACKUP"):
-        _add(os.getenv(key, ""))
-
-    return tokens
 
 
 async def run_apify_actor_dataset(

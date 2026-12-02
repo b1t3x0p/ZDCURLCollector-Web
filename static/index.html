@@ -683,6 +683,18 @@
             </div>
         </header>
 
+        <!-- Integration & Platform Health Panel -->
+        <section class="card" id="health-panel" style="padding: 18px 22px; margin-bottom: 20px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;">
+                <div>
+                    <div class="card-title" style="margin-bottom: 2px; font-size: 1rem;">🩺 Integrations & Platform Health</div>
+                    <div class="card-subtitle" style="margin-bottom: 0; font-size: 0.82rem;" id="health-summary-line">Checking configured integrations...</div>
+                </div>
+                <button class="report-btn report-btn-download" type="button" id="btn-live-health" onclick="refreshIntegrationsHealth(true)">🔍 Verify Live Connections</button>
+            </div>
+            <div id="health-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px;"></div>
+        </section>
+
         <!-- Tabs -->
         <div class="tabs">
             <button class="tab-btn active" data-tab="manual" id="tab-manual">
@@ -864,18 +876,97 @@ https://facebook.com/other</pre>
                     _cachedCsrfToken = data.csrf_token;
                 }
                 if (data.authenticated && data.telegram_configured) {
-                    statusText.textContent = 'Authenticated · Telegram Connected';
-                    statusDot.style.background = 'var(--accent-green)';
+                    statusText.textContent = 'Authenticated · Telegram Configured';
+                    statusDot.style.background = 'var(--accent-orange)';
                 } else if (data.authenticated) {
                     statusText.textContent = 'Authenticated · Telegram Not Configured';
-                    statusDot.style.background = 'var(--accent-orange)';
+                    statusDot.style.background = 'var(--accent-red)';
                 } else {
                     statusText.textContent = 'Session Invalid';
                     statusDot.style.background = 'var(--accent-red)';
                 }
+                await refreshIntegrationsHealth(false);
             } catch (e) {
                 statusText.textContent = 'Session / Server Unavailable';
                 statusDot.style.background = 'var(--accent-red)';
+            }
+        }
+
+        function _badgeClassForState(state) {
+            if (state === 'CONNECTED' || state === 'SUCCEEDED') return 'success';
+            if (state === 'DISCONNECTED' || state === 'AUTHENTICATION_FAILED' || state === 'FAILED') return 'error';
+            return 'pending';
+        }
+
+        async function refreshIntegrationsHealth(live = false) {
+            const grid = document.getElementById('health-grid');
+            const summary = document.getElementById('health-summary-line');
+            const statusText = document.getElementById('status-text');
+            const statusDot = document.getElementById('status-dot');
+            if (!grid || !summary) return;
+            try {
+                const resp = await apiFetch(`/api/integrations/health?live=${live ? 'true' : 'false'}`);
+                const data = await resp.json();
+                summary.textContent = `Checked: ${data.checked_at || 'now'} · Live verified: ${data.live_checked ? 'Yes' : 'No (config snapshot)'}`;
+
+                if (data.telegram) {
+                    if (data.telegram.status === 'CONNECTED') {
+                        statusText.textContent = 'Authenticated · Telegram CONNECTED';
+                        statusDot.style.background = 'var(--accent-green)';
+                    } else if (data.telegram.status === 'AUTHENTICATION_FAILED' || data.telegram.status === 'DISCONNECTED') {
+                        statusText.textContent = `Authenticated · Telegram ${data.telegram.status}`;
+                        statusDot.style.background = 'var(--accent-red)';
+                    }
+                }
+
+                grid.innerHTML = '';
+                const items = [
+                    { name: 'TELEGRAM', status: data.telegram?.status || 'NOT_TESTED', meta: data.telegram?.detail || '' },
+                    { name: 'APIFY POOL', status: data.apify?.status || 'NOT_TESTED', meta: data.apify?.detail || '' },
+                ];
+                Object.entries(data.platforms || {}).forEach(([plat, info]) => {
+                    const st = info.status || 'NOT_TESTED';
+                    const counts = `Col:${info.collected_count || 0} Pub:${info.published_count || 0} Err:${info.failed_count || 0}`;
+                    const extra = info.last_error ? `${counts} · ${info.last_error}` : (info.last_run_at ? `${counts} · ${info.last_run_at}` : counts);
+                    items.push({ name: plat.toUpperCase(), status: st, meta: extra });
+                });
+
+                items.forEach(item => {
+                    const card = document.createElement('div');
+                    const cls = _badgeClassForState(item.status);
+                    card.className = `result-card ${cls}`;
+                    card.style.marginBottom = '0';
+                    card.style.padding = '10px 12px';
+
+                    const hdr = document.createElement('div');
+                    hdr.className = 'result-header';
+                    hdr.style.marginBottom = '4px';
+
+                    const title = document.createElement('span');
+                    title.className = 'result-platform';
+                    title.style.fontSize = '0.82rem';
+                    title.textContent = item.name;
+
+                    const badge = document.createElement('span');
+                    badge.className = `result-status ${cls}`;
+                    badge.style.fontSize = '0.7rem';
+                    badge.textContent = item.status;
+
+                    hdr.appendChild(title);
+                    hdr.appendChild(badge);
+                    card.appendChild(hdr);
+
+                    if (item.meta) {
+                        const metaDiv = document.createElement('div');
+                        metaDiv.className = cls === 'error' ? 'result-error' : 'result-meta';
+                        metaDiv.style.fontSize = '0.75rem';
+                        metaDiv.textContent = item.meta;
+                        card.appendChild(metaDiv);
+                    }
+                    grid.appendChild(card);
+                });
+            } catch (err) {
+                summary.textContent = `Health check failed: ${err.message}`;
             }
         }
 
@@ -1031,6 +1122,7 @@ https://facebook.com/other</pre>
                         if (data.output_file) {
                             await displayReport(resultsArea, data.output_file);
                         }
+                        refreshIntegrationsHealth(false);
 
                         resetButtonState(btn, progressBar, progressFill, true);
                     } else if (data.status === 'failed' || data.status === 'cancelled') {

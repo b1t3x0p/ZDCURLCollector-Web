@@ -7,6 +7,7 @@ All external HTTP/Playwright/Telegram calls are mocked.
 import asyncio
 import base64
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,6 +25,9 @@ if str(PROJECT_ROOT) not in sys.path:
 def pipeline_env(tmp_path, monkeypatch):
     from app.telegram_bot import dedup as dedup_mod
     from app.telegram_bot import ui_api as ui_mod
+    from app.utils import apify_client as _apify_mod  # ensure imported before delenv
+    from app.utils import config as _cfg_mod
+    from app.utils import health as health_mod
     from app.utils import security as sec_mod
     from app.utils import session_manager as sm_mod
 
@@ -56,15 +60,11 @@ def pipeline_env(tmp_path, monkeypatch):
         "PINTEREST_SESS",
         "PINTEREST_SESSION_B64",
         "INSTAGRAM_SESSIONID",
-        "APIFY_LINKEDIN_TOKEN",
-        "APIFY_INSTAGRAM_TOKEN",
-        "APIFY_TOKEN",
-        "APIFY_TOKEN_2",
-        "APIFY_TOKEN_3",
-        "APIFY_TOKEN_BACKUP",
-        "APIFY_TOKENS",
     ):
         monkeypatch.delenv(k, raising=False)
+    for k in list(os.environ):
+        if k.startswith("APIFY_"):
+            monkeypatch.delenv(k, raising=False)
 
     yield tmp_path
     ui_mod.clear_runtime_job_state()

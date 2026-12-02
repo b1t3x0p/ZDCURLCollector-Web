@@ -24,8 +24,10 @@ from pydantic import BaseModel, Field
 from app.scrapers.router import scrape_profile
 from app.telegram_bot.bot import send_brand_message
 from app.telegram_bot.dedup import is_new, mark_sent
+from app.utils.config import get_scraping_limits, get_telegram_config
 from app.utils.date_parser import is_recent_post
-from app.utils.platform_detector import detect_platform, is_valid_platform_post_url
+from app.utils.health import record_platform_run_stats, run_integration_health_checks
+from app.utils.platform_detector import detect_platform, is_valid_platform_post_url, normalize_post_url
 from app.utils.security import (
     ADMIN_OWNER_ID,
     enforce_scrape_rate_limit,
@@ -43,11 +45,12 @@ ACTIVE_TASKS: dict[str, asyncio.Task] = {}
 OUTPUT_OWNERS: dict[str, str] = {}
 _RUN_LOCK = threading.Lock()
 
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(2 * 1024 * 1024)))  # 2 MB
-MAX_URLS_PER_JOB = int(os.getenv("MAX_URLS_PER_JOB", "25"))
-MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", "2"))
-SCRAPE_URL_TIMEOUT_SECONDS = int(os.getenv("SCRAPE_URL_TIMEOUT_SECONDS", "120"))
-JOB_TIMEOUT_SECONDS = int(os.getenv("JOB_TIMEOUT_SECONDS", "900"))
+_DEFAULT_LIMITS = get_scraping_limits()
+MAX_UPLOAD_BYTES = _DEFAULT_LIMITS["max_upload_bytes"]
+MAX_URLS_PER_JOB = _DEFAULT_LIMITS["max_urls_per_job"]
+MAX_CONCURRENT_JOBS = _DEFAULT_LIMITS["max_concurrent_jobs"]
+SCRAPE_URL_TIMEOUT_SECONDS = _DEFAULT_LIMITS["scrape_url_timeout_seconds"]
+JOB_TIMEOUT_SECONDS = _DEFAULT_LIMITS["job_timeout_seconds"]
 RUN_RETENTION_SECONDS = int(os.getenv("RUN_RETENTION_SECONDS", "3600"))
 
 
@@ -163,14 +166,18 @@ def _public_run_view(run: dict) -> dict:
 async def auth_check(request: Request):
     """Verify caller authentication, CSRF token for UI session, and Telegram config presence."""
     session = get_authenticated_session(request)
+    tg = get_telegram_config()
     return {
         "authenticated": True,
         "csrf_token": session.csrf_token if session else "",
-        "telegram_configured": bool(
-            os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-            and os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
-        ),
+        "telegram_configured": bool(tg["bot_token"] and tg["channel_id"]),
     }
+
+
+@router.get("/integrations/health")
+async def integrations_health(live: bool = False):
+    """Return secret-free integration status and platform telemetry (non-destructive live checks optional)."""
+    return await run_integration_health_checks(live=live)
 
 
 @router.get("/status/{run_id}")
@@ -471,10 +478,12 @@ async def _process_brand_urls(
             if platform not in all_scraped_by_platform:
                 all_scraped_by_platform[platform] = []
 
-            valid_posts = [
-                p for p in (scrape_resp.posts or [])
-                if is_valid_platform_post_url(p.post_url, platform)
-            ]
+            valid_posts = []
+            for p in (scrape_resp.posts or []):
+                canon_url = normalize_post_url(p.post_url, platform)
+                if canon_url:
+                    p.post_url = canon_url
+                    valid_posts.append(p)
 
             if valid_posts:
                 recent_posts = [p for p in valid_posts if is_recent_post(p.posted_at)]
@@ -499,22 +508,31 @@ async def _process_brand_urls(
                     result["posts"] = []
                     result["status_detail"] = "no_recent_posts"
                     result["message"] = "No recent posts found (older than 4 days)"
+                    record_platform_run_stats(platform, status="SUCCEEDED", collected=len(valid_posts), published=0)
                 else:
                     result["posts_sent"] = 0
                     result["posts"] = []
                     result["status_detail"] = "already_sent"
                     result["message"] = "Latest posts were already sent previously"
+                    record_platform_run_stats(platform, status="SUCCEEDED", collected=len(valid_posts), published=0)
             else:
                 result["posts_sent"] = 0
                 result["posts"] = []
                 result["status_detail"] = "no_posts_found"
                 result["message"] = "No posts found on profile"
+                record_platform_run_stats(platform, status="SUCCEEDED", collected=0, published=0)
         else:
             result.pop("scrape_response", None)
             result["posts_sent"] = 0
             result["status_detail"] = "scrape_failed"
             platform = result.get("platform", "unknown")
             if platform != "unknown":
+                record_platform_run_stats(
+                    platform,
+                    status="FAILED",
+                    failed=1,
+                    error=result.get("error") or "Scrape failed",
+                )
                 if platform not in all_scraped_by_platform:
                     all_scraped_by_platform[platform] = []
                 all_scraped_by_platform[platform].append(f"❌ Failed ({result.get('error', 'error')[:80]})")
@@ -559,6 +577,13 @@ async def _deliver_brand_results(
             r["status_detail"] = "telegram_send_failed"
             r["posts_sent"] = 0
             r["error"] = "Telegram channel delivery failed — posts kept unsent for safe retry"
+            record_platform_run_stats(
+                r.get("platform", ""),
+                status="FAILED",
+                collected=len(r.get("posts") or []),
+                failed=len(r.get("posts") or []) or 1,
+                error=r["error"],
+            )
         return 0, False
 
     sent_total = 0
@@ -567,9 +592,16 @@ async def _deliver_brand_results(
             mark_sent(post.post_url)
             sent_total += 1
     for r in pending_rows:
-        r["posts_sent"] = len(r.get("posts") or [])
+        cnt = len(r.get("posts") or [])
+        r["posts_sent"] = cnt
         r["status_detail"] = "sent"
-        r["message"] = f"{r['posts_sent']} post(s) sent to Telegram"
+        r["message"] = f"{cnt} post(s) sent to Telegram"
+        record_platform_run_stats(
+            r.get("platform", ""),
+            status="SUCCEEDED",
+            collected=cnt,
+            published=cnt,
+        )
     return sent_total, True
 
 

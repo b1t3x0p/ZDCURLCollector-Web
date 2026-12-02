@@ -43,8 +43,9 @@ from app.utils.security import (
     verify_csrf,
 )
 
-# Load .env file if present
-load_dotenv()
+# Load .env file if present (skip inside pytest so test fixtures control os.environ)
+if not os.getenv("PYTEST_CURRENT_TEST"):
+    load_dotenv(override=False)
 
 logging.basicConfig(
     level=logging.INFO,
