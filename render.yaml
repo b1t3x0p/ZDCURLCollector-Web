@@ -25,6 +25,8 @@ services:
         sync: false
       - key: APIFY_TOKEN_3
         sync: false
+      - key: APIFY_TOKEN_4
+        sync: false
       - key: APIFY_TOKEN_BACKUP
         sync: false
       - key: APIFY_LINKEDIN_TOKEN
@@ -33,11 +35,17 @@ services:
         sync: false
       - key: LINKEDIN_LI_AT
         sync: false
+      - key: LINKEDIN_JSESSIONID
+        sync: false
       - key: LINKEDIN_SESSION_B64
         sync: false
       - key: PINTEREST_SESS
         sync: false
       - key: INSTAGRAM_SESSIONID
+        sync: false
+      - key: FACEBOOK_C_USER
+        sync: false
+      - key: FACEBOOK_XS
         sync: false
       - key: ENABLE_SCHEDULER
         value: "false"
