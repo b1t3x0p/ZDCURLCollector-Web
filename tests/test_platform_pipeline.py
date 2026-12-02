@@ -368,3 +368,35 @@ def test_dashboard_clickable_links_and_error_rendering():
     assert "isSafeHttpUrl(p.post_url)" in html
     assert "result-error" in html
     assert "No new posts found" in html
+
+
+def test_instagram_apify_uses_username_payload_and_direct_first(pipeline_env, monkeypatch):
+    from app.scrapers import instagram as ig_mod
+    from app.scrapers import playwright_base as pw_base
+
+    assert pw_base.PLATFORM_PROXY_STRATEGY["instagram"] == "direct_first"
+    assert ig_mod._extract_instagram_username("https://www.instagram.com/mfsethnicltd/") == "mfsethnicltd"
+    assert ig_mod._extract_instagram_username("https://www.instagram.com/p/DgcxcT_jq54/") == ""
+
+    monkeypatch.setenv("APIFY_TOKEN", "apify_api_fake_ig_token_12345")
+    captured = {}
+
+    async def fake_run(actor_id, payload, preferred_env_keys=(), timeout_seconds=90.0):
+        captured["actor_id"] = actor_id
+        captured["payload"] = payload
+        return [
+            {
+                "url": "https://www.instagram.com/p/DgcxcT_jq54/",
+                "shortCode": "DgcxcT_jq54",
+                "timestamp": "2026-12-02T14:30:05.000Z",
+                "caption": "Ethnic collection",
+            }
+        ]
+
+    with patch.object(ig_mod, "run_apify_actor_dataset", new=fake_run), \
+         patch.object(ig_mod, "run_playwright_scrape", new=AsyncMock(side_effect=RuntimeError("slow proxy"))):
+        res = asyncio.run(ig_mod.scrape_instagram("https://www.instagram.com/mfsethnicltd/", max_posts=5))
+
+    assert captured["payload"] == {"username": ["mfsethnicltd"], "resultsLimit": 5}
+    assert res.posts_found == 1
+    assert res.posts[0].post_url == "https://www.instagram.com/p/DgcxcT_jq54/"

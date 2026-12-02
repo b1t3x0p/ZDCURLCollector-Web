@@ -61,7 +61,7 @@ RETRY_BACKOFF_BASE = 3  # seconds (reduced from 5 to speed up retries)
 PLATFORM_PROXY_STRATEGY = {
     "facebook":  "never",          # Facebook blocks proxies instantly, always use direct
     "linkedin":  "never",          # LinkedIn needs session cookies + stable direct connection
-    "instagram": "proxy_first",    # Instagram often blocks direct
+    "instagram": "direct_first",   # Try saved direct session first; avoid burning 120s on dead public proxies
     "pinterest": "direct_first",   # Try clean direct host first (Render), proxy on retry if present
     "youtube":   "never",          # YouTube is public, direct is fast and stable
 }
@@ -248,7 +248,8 @@ async def run_playwright_scrape(
     saved_ua = session.get("user_agent") if session else None
     
     num_profiles = len(list_profiles(platform))
-    actual_retries = max(max_retries, num_profiles) if num_profiles > 0 else max_retries
+    capped_profiles = min(num_profiles, 3) if num_profiles > 0 else 0
+    actual_retries = max_retries if max_retries < MAX_RETRIES else max(max_retries, capped_profiles)
 
     async with _get_browser_semaphore():
         return await _run_playwright_attempts(

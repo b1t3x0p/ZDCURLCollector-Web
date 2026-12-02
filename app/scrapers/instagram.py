@@ -9,6 +9,7 @@ import logging
 import os
 import re
 from typing import Optional
+from urllib.parse import urlparse
 
 from playwright.async_api import Page
 
@@ -177,15 +178,32 @@ async def _scrape_instagram_page(page: Page, url: str, max_posts: int) -> list[P
     return posts
 
 
+def _extract_instagram_username(url: str) -> str:
+    """Extract Instagram handle from a profile URL, returning '' for post/reel/explore URLs."""
+    parsed = urlparse(url.strip())
+    parts = [p for p in parsed.path.split("/") if p]
+    if not parts:
+        return ""
+    reserved = {"p", "reel", "reels", "stories", "explore", "accounts", "tv", "direct"}
+    first = parts[0].lstrip("@")
+    return "" if first.lower() in reserved else first
+
+
 async def _scrape_instagram_apify(url: str, max_posts: int) -> list[PostItem]:
     """Optional Apify Instagram Post Scraper fallback when Playwright hits cloud login/rate walls."""
     if not get_apify_tokens("APIFY_INSTAGRAM_TOKEN"):
         return []
 
     actor_id = os.getenv("APIFY_INSTAGRAM_ACTOR", "apify~instagram-post-scraper").strip()
+    username = _extract_instagram_username(url)
+    payload = (
+        {"username": [username], "resultsLimit": max_posts}
+        if username
+        else {"directUrls": [url], "resultsLimit": max_posts}
+    )
     data = await run_apify_actor_dataset(
         actor_id=actor_id,
-        payload={"directUrls": [url], "resultsType": "posts", "resultsLimit": max_posts},
+        payload=payload,
         preferred_env_keys=("APIFY_INSTAGRAM_TOKEN",),
         timeout_seconds=90.0,
     )
@@ -226,10 +244,12 @@ async def scrape_instagram(url: str, max_posts: int = 20) -> ScrapeResponse:
     posts: list[PostItem] = []
     error_msg: Optional[str] = None
 
+    retries = 2 if get_apify_tokens("APIFY_INSTAGRAM_TOKEN") else 3
     try:
         posts = await run_playwright_scrape(
             platform="instagram",
             scrape_fn=lambda page: _scrape_instagram_page(page, url, max_posts),
+            max_retries=retries,
         )
     except Exception as e:
         safe_err = sanitize_error_message(str(e))
