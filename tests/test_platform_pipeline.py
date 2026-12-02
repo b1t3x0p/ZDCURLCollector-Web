@@ -57,7 +57,12 @@ def pipeline_env(tmp_path, monkeypatch):
         "PINTEREST_SESSION_B64",
         "INSTAGRAM_SESSIONID",
         "APIFY_LINKEDIN_TOKEN",
+        "APIFY_INSTAGRAM_TOKEN",
         "APIFY_TOKEN",
+        "APIFY_TOKEN_2",
+        "APIFY_TOKEN_3",
+        "APIFY_TOKEN_BACKUP",
+        "APIFY_TOKENS",
     ):
         monkeypatch.delenv(k, raising=False)
 
@@ -149,6 +154,7 @@ def test_pinterest_rss_success_and_login_failure(pipeline_env):
 
 def test_linkedin_apify_fallback_and_authwall_failure(pipeline_env, monkeypatch):
     from app.scrapers import linkedin as li_mod
+    from app.utils import apify_client as apify_mod
 
     monkeypatch.setenv("APIFY_LINKEDIN_TOKEN", "apify_api_fake_li_token_12345")
 
@@ -182,7 +188,7 @@ def test_linkedin_apify_fallback_and_authwall_failure(pipeline_env, monkeypatch)
             assert headers["Authorization"] == "Bearer apify_api_fake_li_token_12345"
             return FakeResp()
 
-    with patch.object(li_mod.httpx, "AsyncClient", FakeClient):
+    with patch.object(apify_mod.httpx, "AsyncClient", FakeClient):
         res = asyncio.run(li_mod.scrape_linkedin("https://in.linkedin.com/company/mahavir-nx", max_posts=5))
 
     assert res.platform == "linkedin"
@@ -195,6 +201,53 @@ def test_linkedin_apify_fallback_and_authwall_failure(pipeline_env, monkeypatch)
          patch.object(li_mod, "run_playwright_scrape", new=AsyncMock(side_effect=ValueError("LinkedIn redirected to authwall/login"))):
         with pytest.raises(ValueError, match="LINKEDIN_LI_AT"):
             asyncio.run(li_mod.scrape_linkedin("https://www.linkedin.com/company/mahavir-nx", max_posts=1))
+
+
+def test_apify_multi_token_failover_on_402_429(pipeline_env, monkeypatch):
+    from app.utils import apify_client as apify_mod
+
+    monkeypatch.setenv("APIFY_TOKEN", "apify_api_tok_one")
+    monkeypatch.setenv("APIFY_TOKEN_2", "apify_api_tok_two")
+    monkeypatch.setenv("APIFY_TOKEN_3", "apify_api_tok_three")
+
+    seen_auths = []
+
+    class FakeResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            auth = headers["Authorization"]
+            seen_auths.append(auth)
+            if auth.endswith("tok_one"):
+                return FakeResp(402, [])
+            if auth.endswith("tok_two"):
+                return FakeResp(429, [])
+            return FakeResp(200, [{"url": "https://www.facebook.com/reel/555/"}])
+
+    with patch.object(apify_mod.httpx, "AsyncClient", FakeClient):
+        items = asyncio.run(apify_mod.run_apify_actor_dataset("apify~facebook-posts-scraper", {"resultsLimit": 1}))
+
+    assert len(items) == 1
+    assert seen_auths == [
+        "Bearer apify_api_tok_one",
+        "Bearer apify_api_tok_two",
+        "Bearer apify_api_tok_three",
+    ]
 
 
 def test_canonical_url_validation():

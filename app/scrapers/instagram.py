@@ -6,6 +6,7 @@ Instagram Scraper using Playwright
 """
 
 import logging
+import os
 import re
 from typing import Optional
 
@@ -13,6 +14,7 @@ from playwright.async_api import Page
 
 from app.models.schemas import PostItem, ScrapeResponse
 from app.scrapers.playwright_base import run_playwright_scrape, save_debug_screenshot
+from app.utils.apify_client import get_apify_tokens, run_apify_actor_dataset
 from app.utils.platform_detector import is_valid_platform_post_url
 from app.utils.security import sanitize_error_message
 
@@ -175,8 +177,52 @@ async def _scrape_instagram_page(page: Page, url: str, max_posts: int) -> list[P
     return posts
 
 
+async def _scrape_instagram_apify(url: str, max_posts: int) -> list[PostItem]:
+    """Optional Apify Instagram Post Scraper fallback when Playwright hits cloud login/rate walls."""
+    if not get_apify_tokens("APIFY_INSTAGRAM_TOKEN"):
+        return []
+
+    actor_id = os.getenv("APIFY_INSTAGRAM_ACTOR", "apify~instagram-post-scraper").strip()
+    data = await run_apify_actor_dataset(
+        actor_id=actor_id,
+        payload={"directUrls": [url], "resultsType": "posts", "resultsLimit": max_posts},
+        preferred_env_keys=("APIFY_INSTAGRAM_TOKEN",),
+        timeout_seconds=90.0,
+    )
+    posts: list[PostItem] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        raw_url = str(item.get("url") or item.get("shortCode") or "")
+        if raw_url and not raw_url.startswith("http"):
+            raw_url = f"https://www.instagram.com/p/{raw_url.strip('/')}/"
+        match = re.search(r"/(p|reel|reels)/([A-Za-z0-9_-]+)", raw_url)
+        if not match:
+            continue
+        kind = "reel" if match.group(1) in ("reel", "reels") else "p"
+        canon = f"https://www.instagram.com/{kind}/{match.group(2)}/"
+        if canon in seen or not is_valid_platform_post_url(canon, "instagram"):
+            continue
+        seen.add(canon)
+        ts = str(item.get("timestamp") or "")
+        posts.append(
+            PostItem(
+                post_url=canon,
+                caption=(str(item.get("caption") or "")[:300].strip() or None),
+                thumbnail_url=item.get("displayUrl") or None,
+                posted_at=ts[:19] if ts else None,
+                platform="instagram",
+                type="reel" if kind == "reel" else "post",
+            )
+        )
+        if len(posts) >= max_posts:
+            break
+    return posts
+
+
 async def scrape_instagram(url: str, max_posts: int = 20) -> ScrapeResponse:
-    """Scrape latest posts from an Instagram profile URL."""
+    """Scrape latest posts from an Instagram profile URL (Playwright primary, Apify token pool fallback)."""
     posts: list[PostItem] = []
     error_msg: Optional[str] = None
 
@@ -185,14 +231,17 @@ async def scrape_instagram(url: str, max_posts: int = 20) -> ScrapeResponse:
             platform="instagram",
             scrape_fn=lambda page: _scrape_instagram_page(page, url, max_posts),
         )
-    except ValueError:
-        raise
     except Exception as e:
         safe_err = sanitize_error_message(str(e))
-        logger.exception(f"Instagram scraping failed: {safe_err}")
+        logger.warning(f"⚠️ Instagram Playwright attempt failed ({safe_err}); checking Apify fallback...")
+        try:
+            posts = await _scrape_instagram_apify(url, max_posts)
+        except Exception as apify_err:
+            logger.warning(f"⚠️ Instagram Apify fallback failed: {sanitize_error_message(str(apify_err))}")
         if not posts:
+            if isinstance(e, ValueError):
+                raise
             raise RuntimeError(f"Instagram scraping failed: {safe_err}")
-        error_msg = safe_err
 
     return ScrapeResponse(
         platform="instagram",

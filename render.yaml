@@ -21,7 +21,15 @@ services:
         sync: false
       - key: APIFY_TOKEN
         sync: false
+      - key: APIFY_TOKEN_2
+        sync: false
+      - key: APIFY_TOKEN_3
+        sync: false
+      - key: APIFY_TOKEN_BACKUP
+        sync: false
       - key: APIFY_LINKEDIN_TOKEN
+        sync: false
+      - key: APIFY_INSTAGRAM_TOKEN
         sync: false
       - key: LINKEDIN_LI_AT
         sync: false

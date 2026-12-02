@@ -17,6 +17,7 @@ from playwright.async_api import Page
 
 from app.models.schemas import PostItem, ScrapeResponse
 from app.scrapers.playwright_base import run_playwright_scrape, save_debug_screenshot
+from app.utils.apify_client import get_apify_tokens, run_apify_actor_dataset
 from app.utils.date_parser import parse_relative_date
 from app.utils.platform_detector import is_valid_platform_post_url
 from app.utils.security import sanitize_error_message
@@ -316,13 +317,11 @@ async def _scrape_linkedin_page(page: Page, url: str, max_posts: int) -> list[Po
 
 
 async def _scrape_linkedin_apify(url: str, max_posts: int) -> list[PostItem]:
-    """Fallback LinkedIn scraping via Apify when APIFY_LINKEDIN_TOKEN / APIFY_TOKEN is set."""
-    token = os.getenv("APIFY_LINKEDIN_TOKEN", "").strip() or os.getenv("APIFY_TOKEN", "").strip()
-    if not token:
+    """Fallback LinkedIn scraping via Apify token pool when tokens are configured."""
+    if not get_apify_tokens("APIFY_LINKEDIN_TOKEN"):
         return []
 
     actor_id = os.getenv("APIFY_LINKEDIN_ACTOR", "harvestapi~linkedin-company-posts").strip()
-    apify_url = f"https://api.apify.com/v2/acts/{actor_id}/run-sync-get-dataset-items"
     payload = {
         "targetUrls": [url],
         "urls": [url],
@@ -331,58 +330,52 @@ async def _scrape_linkedin_apify(url: str, max_posts: int) -> list[PostItem]:
     }
 
     logger.info(f"🚀 [Apify] Running LinkedIn Scraper ({actor_id}) for: {url}")
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        response = await client.post(
-            apify_url,
-            json=payload,
-            headers={"Authorization": f"Bearer {token}"},
+    data = await run_apify_actor_dataset(
+        actor_id=actor_id,
+        payload=payload,
+        preferred_env_keys=("APIFY_LINKEDIN_TOKEN",),
+        timeout_seconds=90.0,
+    )
+
+    posts: list[PostItem] = []
+    seen: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        raw_url = (
+            item.get("linkedinUrl")
+            or item.get("postUrl")
+            or item.get("shareUrl")
+            or item.get("url")
+            or _urn_to_url(str(item.get("urn") or ""))
+            or ""
         )
-        if response.status_code not in (200, 201):
-            raise RuntimeError(f"Apify LinkedIn returned status {response.status_code}")
+        post_url = _canonicalize_linkedin_url(raw_url)
+        if not post_url or post_url in seen:
+            continue
+        seen.add(post_url)
 
-        data = response.json()
-        if not isinstance(data, list):
-            return []
+        caption = item.get("text") or item.get("commentary") or item.get("content") or ""
+        raw_date = str(item.get("postedAt") or item.get("postedDate") or item.get("time") or "")
+        parsed_date = ""
+        if raw_date:
+            iso_match = re.match(r"(\d{4}-\d{2}-\d{2})", raw_date)
+            parsed_date = iso_match.group(1) if iso_match else parse_relative_date(raw_date)
 
-        posts: list[PostItem] = []
-        seen: set[str] = set()
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            raw_url = (
-                item.get("linkedinUrl")
-                or item.get("postUrl")
-                or item.get("shareUrl")
-                or item.get("url")
-                or _urn_to_url(str(item.get("urn") or ""))
-                or ""
+        posts.append(
+            PostItem(
+                post_url=post_url,
+                caption=str(caption)[:300].strip() or None,
+                posted_at=parsed_date or None,
+                platform="linkedin",
+                type="post",
             )
-            post_url = _canonicalize_linkedin_url(raw_url)
-            if not post_url or post_url in seen:
-                continue
-            seen.add(post_url)
+        )
+        if len(posts) >= max_posts:
+            break
 
-            caption = item.get("text") or item.get("commentary") or item.get("content") or ""
-            raw_date = str(item.get("postedAt") or item.get("postedDate") or item.get("time") or "")
-            parsed_date = ""
-            if raw_date:
-                iso_match = re.match(r"(\d{4}-\d{2}-\d{2})", raw_date)
-                parsed_date = iso_match.group(1) if iso_match else parse_relative_date(raw_date)
-
-            posts.append(
-                PostItem(
-                    post_url=post_url,
-                    caption=str(caption)[:300].strip() or None,
-                    posted_at=parsed_date or None,
-                    platform="linkedin",
-                    type="post",
-                )
-            )
-            if len(posts) >= max_posts:
-                break
-
-        logger.info(f"✅ [Apify] LinkedIn extracted {len(posts)} post(s)")
-        return posts
+    logger.info(f"✅ [Apify] LinkedIn extracted {len(posts)} post(s)")
+    return posts
 
 
 async def _scrape_linkedin_public_html(url: str, max_posts: int) -> list[PostItem]:

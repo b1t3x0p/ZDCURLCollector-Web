@@ -8,6 +8,7 @@ from playwright.async_api import Page
 
 from app.models.schemas import PostItem, ScrapeResponse
 from app.scrapers.playwright_base import run_playwright_scrape
+from app.utils.apify_client import get_apify_tokens, run_apify_actor_dataset
 from app.utils.date_parser import parse_relative_date
 from app.utils.platform_detector import is_valid_platform_post_url
 from app.utils.security import sanitize_error_message
@@ -189,61 +190,51 @@ async def _scrape_fb_page(page: Page, url: str, max_posts: int) -> list[dict]:
 
 
 async def scrape_facebook(url: str, max_posts: int = 20) -> ScrapeResponse:
-    """Scrape latest posts from a Facebook profile or page using Apify as primary and Playwright as fallback."""
+    """Scrape latest posts from a Facebook profile or page using Apify token pool as primary and Playwright as fallback."""
     posts: list[PostItem] = []
     error_msg: Optional[str] = None
-    
-    apify_token = os.getenv("APIFY_TOKEN", "").strip()
 
     try:
-        if not apify_token:
+        if not get_apify_tokens():
             raise RuntimeError("APIFY_TOKEN is not configured in environment")
 
-        import httpx
-        apify_url = "https://api.apify.com/v2/acts/apify~facebook-posts-scraper/run-sync-get-dataset-items"
         payload = {
             "startUrls": [{"url": url}],
             "resultsLimit": max_posts,
-            "viewOption": "posts"
+            "viewOption": "posts",
         }
-        
+
         logger.info(f"🚀 [Apify] Running Facebook Scraper for: {url}")
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            response = await client.post(
-                apify_url,
-                json=payload,
-                headers={"Authorization": f"Bearer {apify_token}"},
-            )
-            if response.status_code not in (200, 201):
-                raise RuntimeError(f"Apify returned status {response.status_code}")
-            
-            data = response.json()
-            logger.info(f"✅ [Apify] Facebook Scraper success! Found {len(data)} items for {url}")
-            
-            for item in data:
-                post_url = item.get("url") or item.get("postUrl")
-                if not post_url or not is_valid_platform_post_url(str(post_url), "facebook"):
-                    continue
-                post_url = _clean_facebook_url(str(post_url))
-                if not is_valid_platform_post_url(post_url, "facebook"):
-                    continue
-                caption = item.get("text") or item.get("caption") or ""
-                posted_at = item.get("time") or item.get("date") or ""
-                
-                # Parse date to standardized format if possible
-                from app.utils.date_parser import parse_relative_date
-                parsed_date = parse_relative_date(posted_at) if posted_at else ""
-                
-                posts.append(PostItem(
-                    post_url=post_url,
-                    caption=caption[:300].strip() if caption else None,
-                    posted_at=parsed_date or posted_at,
-                    platform="facebook",
-                    type="post"
-                ))
-                
-                if len(posts) >= max_posts:
-                    break
+        data = await run_apify_actor_dataset(
+            actor_id="apify~facebook-posts-scraper",
+            payload=payload,
+            timeout_seconds=180.0,
+        )
+        logger.info(f"✅ [Apify] Facebook Scraper success! Found {len(data)} items for {url}")
+
+        for item in data:
+            post_url = item.get("url") or item.get("postUrl")
+            if not post_url or not is_valid_platform_post_url(str(post_url), "facebook"):
+                continue
+            post_url = _clean_facebook_url(str(post_url))
+            if not is_valid_platform_post_url(post_url, "facebook"):
+                continue
+            caption = item.get("text") or item.get("caption") or ""
+            posted_at = item.get("time") or item.get("date") or ""
+
+            from app.utils.date_parser import parse_relative_date
+            parsed_date = parse_relative_date(posted_at) if posted_at else ""
+
+            posts.append(PostItem(
+                post_url=post_url,
+                caption=caption[:300].strip() if caption else None,
+                posted_at=parsed_date or posted_at,
+                platform="facebook",
+                type="post"
+            ))
+
+            if len(posts) >= max_posts:
+                break
     except Exception as e:
         logger.warning(f"⚠️ Apify Facebook scraping failed: {e}. Falling back to local Playwright desktop scraper...")
         try:
