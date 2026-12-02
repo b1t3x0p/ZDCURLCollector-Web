@@ -1,0 +1,26 @@
+# Secrets & local configs
+.env
+.env.*
+.123env
+!.env.example
+
+# Virtual environments & caches
+venv/
+venv_new/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+
+# Runtime state, sessions & logs
+sessions/
+data/
+output/
+logs/
+debug_screenshots/
+backups/
+*.log
+ngrok
+scratch/
+dist/
+build/

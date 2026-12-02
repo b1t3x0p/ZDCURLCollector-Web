@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ZDC URL Collector — Sign In</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Inter', -apple-system, sans-serif;
+            background: #0a0e1a;
+            color: #f1f5f9;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+        }
+        .login-card {
+            width: 100%;
+            max-width: 420px;
+            background: rgba(17, 24, 39, 0.88);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 20px;
+            padding: 36px 32px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+        }
+        .brand {
+            text-align: center;
+            margin-bottom: 28px;
+        }
+        .brand h1 {
+            font-size: 1.75rem;
+            font-weight: 800;
+            background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            margin-bottom: 6px;
+        }
+        .brand p {
+            color: #94a3b8;
+            font-size: 0.9rem;
+        }
+        label {
+            display: block;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: #94a3b8;
+            margin-bottom: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        input[type="password"] {
+            width: 100%;
+            padding: 14px 16px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            color: #f1f5f9;
+            font-family: inherit;
+            font-size: 0.95rem;
+            outline: none;
+            margin-bottom: 18px;
+        }
+        input[type="password"]:focus {
+            border-color: #3b82f6;
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+        }
+        .btn {
+            width: 100%;
+            padding: 14px 20px;
+            border: none;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+            color: #ffffff;
+            font-family: inherit;
+            font-size: 0.98rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.15s ease, opacity 0.15s ease;
+        }
+        .btn:hover { transform: translateY(-1px); }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+        .error-box {
+            display: none;
+            background: rgba(239, 68, 68, 0.12);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            color: #fca5a5;
+            border-radius: 10px;
+            padding: 12px 14px;
+            font-size: 0.88rem;
+            margin-bottom: 16px;
+        }
+        .error-box.visible { display: block; }
+    </style>
+</head>
+<body>
+    <main class="login-card">
+        <div class="brand">
+            <h1>⚡ ZDC URL Collector</h1>
+            <p>Authorized Access Required</p>
+        </div>
+        <div class="error-box" id="error-box" role="alert"></div>
+        <form id="login-form" autocomplete="off">
+            <label for="access-password">Access Password</label>
+            <input type="password" id="access-password" name="password" placeholder="Enter shared access password" required autofocus>
+            <button type="submit" class="btn" id="submit-btn">Sign In</button>
+        </form>
+    </main>
+    <script>
+        const form = document.getElementById('login-form');
+        const pwInput = document.getElementById('access-password');
+        const submitBtn = document.getElementById('submit-btn');
+        const errBox = document.getElementById('error-box');
+
+        function showError(msg) {
+            errBox.textContent = msg;
+            errBox.classList.add('visible');
+        }
+
+        form.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            errBox.classList.remove('visible');
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Signing in...';
+            try {
+                const resp = await fetch('/api/auth/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: pwInput.value }),
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (resp.ok) {
+                    window.location.href = '/';
+                    return;
+                }
+                showError(data.detail || 'Authentication failed');
+            } catch (e) {
+                showError('Unable to reach server. Please try again.');
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Sign In';
+            }
+        });
+    </script>
+</body>
+</html>
