@@ -25,7 +25,7 @@ from app.scrapers.router import scrape_profile
 from app.telegram_bot.bot import send_brand_message
 from app.telegram_bot.dedup import is_new, mark_sent
 from app.utils.date_parser import is_recent_post
-from app.utils.platform_detector import detect_platform
+from app.utils.platform_detector import detect_platform, is_valid_platform_post_url
 from app.utils.security import (
     ADMIN_OWNER_ID,
     enforce_scrape_rate_limit,
@@ -138,6 +138,7 @@ def add_active_run(
 
     active_runs[run_id] = {
         "status": "running",
+        "state": "running",
         "progress": 0,
         "total": total_urls,
         "total_new_posts": 0,
@@ -222,8 +223,11 @@ async def scrape_single_url(url: str, max_posts: int) -> dict:
             )
             return {
                 "url": url,
+                "source_url": url,
                 "platform": platform,
                 "status": "success",
+                "status_detail": "scraped",
+                "message": result.message,
                 "posts_found": result.posts_found,
                 "posts": [p.model_dump() for p in result.posts],
                 "posts_sent": 0,
@@ -459,6 +463,7 @@ async def _process_brand_urls(
 
     for idx, url in enumerate(urls, 1):
         result = await scrape_single_url(url, max_posts)
+        result.setdefault("source_url", url)
 
         if result["status"] == "success" and "scrape_response" in result:
             scrape_resp = result.pop("scrape_response")
@@ -466,8 +471,13 @@ async def _process_brand_urls(
             if platform not in all_scraped_by_platform:
                 all_scraped_by_platform[platform] = []
 
-            if scrape_resp.posts:
-                recent_posts = [p for p in scrape_resp.posts if is_recent_post(p.posted_at)]
+            valid_posts = [
+                p for p in (scrape_resp.posts or [])
+                if is_valid_platform_post_url(p.post_url, platform)
+            ]
+
+            if valid_posts:
+                recent_posts = [p for p in valid_posts if is_recent_post(p.posted_at)]
                 scrape_resp.posts = recent_posts
 
                 for p in scrape_resp.posts:
@@ -481,22 +491,33 @@ async def _process_brand_urls(
                 if new_posts:
                     scrape_resp.posts = new_posts
                     all_scrape_responses.append(scrape_resp)
-                    result["posts_sent"] = len(new_posts)
+                    result["posts_sent"] = 0  # Confirmed only after Telegram delivery succeeds
+                    result["status_detail"] = "pending_send"
                     result["posts"] = [p.model_dump() for p in new_posts]
+                elif not recent_posts:
+                    result["posts_sent"] = 0
+                    result["posts"] = []
+                    result["status_detail"] = "no_recent_posts"
+                    result["message"] = "No recent posts found (older than 4 days)"
                 else:
                     result["posts_sent"] = 0
                     result["posts"] = []
+                    result["status_detail"] = "already_sent"
+                    result["message"] = "Latest posts were already sent previously"
             else:
                 result["posts_sent"] = 0
                 result["posts"] = []
+                result["status_detail"] = "no_posts_found"
+                result["message"] = "No posts found on profile"
         else:
             result.pop("scrape_response", None)
             result["posts_sent"] = 0
+            result["status_detail"] = "scrape_failed"
             platform = result.get("platform", "unknown")
             if platform != "unknown":
                 if platform not in all_scraped_by_platform:
                     all_scraped_by_platform[platform] = []
-                all_scraped_by_platform[platform].append("❌ Failed")
+                all_scraped_by_platform[platform].append(f"❌ Failed ({result.get('error', 'error')[:80]})")
 
         results.append(result)
         active_runs[run_id]["progress"] = progress_offset + idx
@@ -508,6 +529,48 @@ async def _process_brand_urls(
             await asyncio.sleep(delay_sec)
 
     return results, all_scrape_responses, all_scraped_by_platform
+
+
+async def _deliver_brand_results(
+    brand_name: str,
+    results: list[dict],
+    all_scrape_responses: list,
+    channel_id: str,
+    failed_platforms: list[str],
+) -> tuple[int, bool]:
+    """
+    Send grouped brand post URLs to Telegram, mark sent only upon confirmed delivery,
+    and update each pending platform result honestly without false positives.
+    """
+    if not all_scrape_responses:
+        return 0, True
+
+    success = await send_brand_message(
+        brand_name=brand_name,
+        results=all_scrape_responses,
+        channel_id=channel_id,
+        failed_platforms=failed_platforms,
+    )
+
+    pending_rows = [r for r in results if r.get("status_detail") == "pending_send"]
+    if not success:
+        for r in pending_rows:
+            r["status"] = "error"
+            r["status_detail"] = "telegram_send_failed"
+            r["posts_sent"] = 0
+            r["error"] = "Telegram channel delivery failed — posts kept unsent for safe retry"
+        return 0, False
+
+    sent_total = 0
+    for resp in all_scrape_responses:
+        for post in resp.posts:
+            mark_sent(post.post_url)
+            sent_total += 1
+    for r in pending_rows:
+        r["posts_sent"] = len(r.get("posts") or [])
+        r["status_detail"] = "sent"
+        r["message"] = f"{r['posts_sent']} post(s) sent to Telegram"
+    return sent_total, True
 
 
 # ── API Endpoints & Background Workers ────────────────────────
@@ -589,19 +652,13 @@ async def background_scrape_and_post(run_id: str, brand_name: str, urls: list[st
             if r.get("status") == "error" and r.get("platform", "unknown") != "unknown"
         ]
 
-        total_sent = 0
-        if all_scrape_responses:
-            success = await send_brand_message(
-                brand_name=brand_name,
-                results=all_scrape_responses,
-                channel_id=channel_id,
-                failed_platforms=failed_platforms,
-            )
-            if success:
-                for resp in all_scrape_responses:
-                    for post in resp.posts:
-                        mark_sent(post.post_url)
-                        total_sent += 1
+        total_sent, _delivered = await _deliver_brand_results(
+            brand_name=brand_name,
+            results=results,
+            all_scrape_responses=all_scrape_responses,
+            channel_id=channel_id,
+            failed_platforms=failed_platforms,
+        )
 
         shared_by_brand = {brand_name: all_scraped_by_platform} if all_scraped_by_platform else {}
         out_filepath = save_shared_posts_to_output(shared_by_brand, is_manual=True, out_filename=out_filename)
@@ -609,18 +666,21 @@ async def background_scrape_and_post(run_id: str, brand_name: str, urls: list[st
         _record_output_ownership(run_id, out_name)
 
         active_runs[run_id]["status"] = "completed"
+        active_runs[run_id]["state"] = "succeeded"
         active_runs[run_id]["total_new_posts"] = total_sent
         active_runs[run_id]["output_file"] = out_name
         active_runs[run_id]["_updated_at"] = time.monotonic()
     except asyncio.CancelledError:
         logger.warning(f"🛑 Background run {run_id} was cancelled.")
         active_runs[run_id]["status"] = "cancelled"
+        active_runs[run_id]["state"] = "cancelled"
         active_runs[run_id]["error"] = "Job was cancelled"
         active_runs[run_id]["_updated_at"] = time.monotonic()
         raise
     except Exception as e:
         logger.exception(f"Exception in background run {run_id}: {e}")
         active_runs[run_id]["status"] = "failed"
+        active_runs[run_id]["state"] = "failed"
         active_runs[run_id]["error"] = sanitize_error_message(str(e))
         active_runs[run_id]["_updated_at"] = time.monotonic()
     finally:
@@ -723,19 +783,16 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
                 if r.get("status") == "error" and r.get("platform", "unknown") != "unknown"
             ]
 
-            if all_scrape_responses:
-                success = await send_brand_message(
-                    brand_name=brand_name,
-                    results=all_scrape_responses,
-                    channel_id=channel_id,
-                    failed_platforms=failed_platforms,
-                )
-                if success:
-                    brands_processed += 1
-                    for resp in all_scrape_responses:
-                        for post in resp.posts:
-                            mark_sent(post.post_url)
-                            total_sent += 1
+            sent_count, delivered = await _deliver_brand_results(
+                brand_name=brand_name,
+                results=results,
+                all_scrape_responses=all_scrape_responses,
+                channel_id=channel_id,
+                failed_platforms=failed_platforms,
+            )
+            if all_scrape_responses and delivered:
+                brands_processed += 1
+                total_sent += sent_count
 
             if all_scraped_by_platform:
                 shared_by_brand[brand_name] = all_scraped_by_platform
@@ -750,6 +807,7 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
         _record_output_ownership(run_id, out_name)
 
         active_runs[run_id]["status"] = "completed"
+        active_runs[run_id]["state"] = "succeeded"
         active_runs[run_id]["brands_processed"] = brands_processed
         active_runs[run_id]["total_new_posts"] = total_sent
         active_runs[run_id]["output_file"] = out_name
@@ -757,12 +815,14 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
     except asyncio.CancelledError:
         logger.warning(f"🛑 Background upload run {run_id} was cancelled.")
         active_runs[run_id]["status"] = "cancelled"
+        active_runs[run_id]["state"] = "cancelled"
         active_runs[run_id]["error"] = "Job was cancelled"
         active_runs[run_id]["_updated_at"] = time.monotonic()
         raise
     except Exception as e:
         logger.exception(f"Exception in background upload run {run_id}: {e}")
         active_runs[run_id]["status"] = "failed"
+        active_runs[run_id]["state"] = "failed"
         active_runs[run_id]["error"] = sanitize_error_message(str(e))
         active_runs[run_id]["_updated_at"] = time.monotonic()
     finally:

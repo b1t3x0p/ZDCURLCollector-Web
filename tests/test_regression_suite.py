@@ -437,11 +437,16 @@ def test_brand_message_no_recent_posts_and_e2e_xlsx(isolated_env):
         return True
 
     async def mock_scrape(url, platform, max_posts=1):
+        post_url = (
+            "https://www.youtube.com/shorts/short1"
+            if platform == "youtube"
+            else f"https://www.{platform}.com/p/post1/"
+        )
         return ScrapeResponse(
             platform=platform,
             profile_url=url,
             posts_found=1,
-            posts=[PostItem(post_url=f"https://{platform}.com/post/1", posted_at=today_str, platform=platform)],
+            posts=[PostItem(post_url=post_url, posted_at=today_str, platform=platform)],
         )
 
     client = TestClient(app_main.app)

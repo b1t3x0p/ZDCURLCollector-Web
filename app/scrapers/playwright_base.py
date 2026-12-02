@@ -62,7 +62,7 @@ PLATFORM_PROXY_STRATEGY = {
     "facebook":  "never",          # Facebook blocks proxies instantly, always use direct
     "linkedin":  "never",          # LinkedIn needs session cookies + stable direct connection
     "instagram": "proxy_first",    # Instagram often blocks direct
-    "pinterest": "proxy_first",    # in.pinterest.com is blocked direct
+    "pinterest": "direct_first",   # Try clean direct host first (Render), proxy on retry if present
     "youtube":   "never",          # YouTube is public, direct is fast and stable
 }
 
@@ -435,21 +435,12 @@ async def _run_playwright_attempts(
                     if isinstance(e, ValueError) and not has_multiple_profiles:
                         raise
                 finally:
-                    if page:
-                        try:
-                            await page.close()
-                        except Exception:
-                            pass
-                    if context:
-                        try:
-                            await context.close()
-                        except Exception:
-                            pass
-                    if browser:
-                        try:
-                            await browser.close()
-                        except Exception:
-                            pass
+                    for resource in (page, context, browser):
+                        if resource:
+                            try:
+                                await asyncio.wait_for(asyncio.shield(resource.close()), timeout=5.0)
+                            except Exception:
+                                pass
 
         except ValueError:
             raise

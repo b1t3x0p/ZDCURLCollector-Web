@@ -21,6 +21,16 @@ services:
         sync: false
       - key: APIFY_TOKEN
         sync: false
+      - key: APIFY_LINKEDIN_TOKEN
+        sync: false
+      - key: LINKEDIN_LI_AT
+        sync: false
+      - key: LINKEDIN_SESSION_B64
+        sync: false
+      - key: PINTEREST_SESS
+        sync: false
+      - key: INSTAGRAM_SESSIONID
+        sync: false
       - key: ENABLE_SCHEDULER
         value: "false"
       - key: ENABLE_TELEGRAM_POLLING

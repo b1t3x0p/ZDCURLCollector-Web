@@ -12,6 +12,8 @@ from typing import Optional
 import yt_dlp
 
 from app.models.schemas import PostItem, ScrapeResponse
+from app.utils.platform_detector import is_valid_platform_post_url
+from app.utils.security import sanitize_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,9 @@ def scrape_youtube(url: str, max_posts: int = 20) -> ScrapeResponse:
                     is_short = True
                     video_url = f"https://www.youtube.com/shorts/{video_id}"
 
+                if not is_valid_platform_post_url(video_url, "youtube"):
+                    continue
+
                 posts.append(PostItem(
                     post_url=video_url,
                     caption=title,
@@ -130,26 +135,27 @@ def scrape_youtube(url: str, max_posts: int = 20) -> ScrapeResponse:
                 logger.debug(f"  ✓ {video_url} | {title}")
 
     except yt_dlp.utils.DownloadError as e:
-        err = str(e)
-        if "404" in err or "does not exist" in err.lower():
+        safe_err = sanitize_error_message(str(e))
+        if "404" in safe_err or "does not exist" in safe_err.lower():
             raise ValueError(f"YouTube channel not found: {url}")
-        elif "private" in err.lower():
+        elif "private" in safe_err.lower():
             raise ValueError(f"YouTube channel is private: {url}")
-        elif "geo" in err.lower() or "not available" in err.lower():
-            logger.error(f"YouTube geo/availability issue: {e}")
+        elif "geo" in safe_err.lower() or "not available" in safe_err.lower():
+            logger.error(f"YouTube geo/availability issue: {safe_err}")
             if not posts:
-                raise RuntimeError(f"YouTube content not available in your region: {e}")
-            error_msg = f"Some videos may be geo-restricted: {e}"
+                raise RuntimeError(f"YouTube content not available: {safe_err}")
+            error_msg = f"Some videos may be geo-restricted: {safe_err}"
         else:
-            logger.error(f"yt-dlp DownloadError: {e}")
+            logger.error(f"yt-dlp DownloadError: {safe_err}")
             if not posts:
-                raise RuntimeError(f"YouTube scraping failed: {e}")
-            error_msg = f"Partial results (yt-dlp error): {e}"
+                raise RuntimeError(f"YouTube scraping failed: {safe_err}")
+            error_msg = f"Partial results: {safe_err}"
     except Exception as e:
-        logger.exception(f"YouTube scraping error: {e}")
+        safe_err = sanitize_error_message(str(e))
+        logger.exception(f"YouTube scraping error: {safe_err}")
         if not posts:
-            raise RuntimeError(f"YouTube scraping failed: {e}")
-        error_msg = str(e)
+            raise RuntimeError(f"YouTube scraping failed: {safe_err}")
+        error_msg = safe_err
 
     return ScrapeResponse(
         platform="youtube",

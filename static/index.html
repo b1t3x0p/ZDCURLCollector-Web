@@ -485,6 +485,20 @@
             text-decoration: underline;
         }
 
+        .result-error {
+            margin-top: 6px;
+            font-size: 0.84rem;
+            color: #fca5a5;
+            word-break: break-word;
+        }
+
+        .result-meta {
+            margin-top: 6px;
+            font-size: 0.84rem;
+            color: var(--text-secondary);
+            word-break: break-word;
+        }
+
         /* ── Report Preview ───────────────────────────────── */
         .report-container {
             background: rgba(255, 255, 255, 0.03);
@@ -1000,7 +1014,7 @@ https://facebook.com/other</pre>
                         }
                     }
 
-                    if (data.status === 'completed') {
+                    if (data.status === 'completed' || data.status === 'succeeded') {
                         clearInterval(pollInterval);
                         progressFill.style.width = '100%';
                         if (progressText) progressText.textContent = `100% (${data.total}/${data.total} completed)`;
@@ -1167,7 +1181,7 @@ https://facebook.com/other</pre>
         }
 
         function renderResults(container, results) {
-            const activeResults = results ? results.filter(r => r.status !== 'success' || (r.posts && r.posts.length > 0)) : [];
+            const activeResults = Array.isArray(results) ? results : [];
 
             if (activeResults.length === 0) {
                 const emptyCard = document.createElement('div');
@@ -1176,7 +1190,7 @@ https://facebook.com/other</pre>
                 hdr.className = 'result-header';
                 const sp = document.createElement('span');
                 sp.className = 'result-platform';
-                sp.textContent = 'No new posts found to send';
+                sp.textContent = 'No platforms processed';
                 hdr.appendChild(sp);
                 emptyCard.appendChild(hdr);
                 container.appendChild(emptyCard);
@@ -1184,8 +1198,12 @@ https://facebook.com/other</pre>
             }
 
             activeResults.forEach(r => {
+                const isSuccess = r.status === 'success';
+                const sentCount = Number(r.posts_sent || 0);
+                const cardState = !isSuccess ? 'error' : (sentCount > 0 ? 'success' : 'pending');
+
                 const card = document.createElement('div');
-                card.className = 'result-card ' + (r.status === 'success' ? 'success' : 'error');
+                card.className = 'result-card ' + cardState;
 
                 const header = document.createElement('div');
                 header.className = 'result-header';
@@ -1198,13 +1216,31 @@ https://facebook.com/other</pre>
                 platSpan.textContent = (r.platform || 'Unknown').toUpperCase();
 
                 const statusSpan = document.createElement('span');
-                statusSpan.className = 'result-status ' + (r.status === 'success' ? 'success' : 'error');
-                statusSpan.textContent = r.status === 'success' ? `✅ ${r.posts_sent || 0} sent` : '❌ Failed';
+                statusSpan.className = 'result-status ' + cardState;
+                if (!isSuccess) {
+                    statusSpan.textContent = '❌ Failed';
+                } else if (sentCount > 0) {
+                    statusSpan.textContent = `✅ ${sentCount} sent`;
+                } else {
+                    statusSpan.textContent = 'ℹ️ No new posts found';
+                }
 
                 header.appendChild(emojiSpan);
                 header.appendChild(platSpan);
                 header.appendChild(statusSpan);
                 card.appendChild(header);
+
+                if (!isSuccess && r.error) {
+                    const errDiv = document.createElement('div');
+                    errDiv.className = 'result-error';
+                    errDiv.textContent = r.error;
+                    card.appendChild(errDiv);
+                } else if (isSuccess && sentCount === 0) {
+                    const msgDiv = document.createElement('div');
+                    msgDiv.className = 'result-meta';
+                    msgDiv.textContent = r.message || 'No new recent posts found';
+                    card.appendChild(msgDiv);
+                }
 
                 const ul = document.createElement('ul');
                 ul.className = 'result-links';
@@ -1225,7 +1261,9 @@ https://facebook.com/other</pre>
                     }
                     ul.appendChild(li);
                 });
-                card.appendChild(ul);
+                if (ul.childNodes.length > 0) {
+                    card.appendChild(ul);
+                }
                 container.appendChild(card);
             });
         }

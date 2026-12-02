@@ -9,6 +9,7 @@ from playwright.async_api import Page
 from app.models.schemas import PostItem, ScrapeResponse
 from app.scrapers.playwright_base import run_playwright_scrape
 from app.utils.date_parser import parse_relative_date
+from app.utils.platform_detector import is_valid_platform_post_url
 from app.utils.security import sanitize_error_message
 
 logger = logging.getLogger(__name__)
@@ -221,7 +222,10 @@ async def scrape_facebook(url: str, max_posts: int = 20) -> ScrapeResponse:
             
             for item in data:
                 post_url = item.get("url") or item.get("postUrl")
-                if not post_url:
+                if not post_url or not is_valid_platform_post_url(str(post_url), "facebook"):
+                    continue
+                post_url = _clean_facebook_url(str(post_url))
+                if not is_valid_platform_post_url(post_url, "facebook"):
                     continue
                 caption = item.get("text") or item.get("caption") or ""
                 posted_at = item.get("time") or item.get("date") or ""

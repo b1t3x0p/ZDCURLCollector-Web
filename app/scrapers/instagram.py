@@ -13,6 +13,8 @@ from playwright.async_api import Page
 
 from app.models.schemas import PostItem, ScrapeResponse
 from app.scrapers.playwright_base import run_playwright_scrape, save_debug_screenshot
+from app.utils.platform_detector import is_valid_platform_post_url
+from app.utils.security import sanitize_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +115,9 @@ async def _scrape_instagram_page(page: Page, url: str, max_posts: int) -> list[P
             normalized_type = "post" if post_type == "p" else "reel"
             clean_url = f"https://www.instagram.com/{post_type}/{shortcode}/"
 
+            if not is_valid_platform_post_url(clean_url, "instagram"):
+                continue
+
             if clean_url in seen_urls:
                 continue
 
@@ -183,10 +188,11 @@ async def scrape_instagram(url: str, max_posts: int = 20) -> ScrapeResponse:
     except ValueError:
         raise
     except Exception as e:
-        logger.exception(f"Instagram scraping failed: {e}")
+        safe_err = sanitize_error_message(str(e))
+        logger.exception(f"Instagram scraping failed: {safe_err}")
         if not posts:
-            raise RuntimeError(f"Instagram scraping failed: {e}")
-        error_msg = str(e)
+            raise RuntimeError(f"Instagram scraping failed: {safe_err}")
+        error_msg = safe_err
 
     return ScrapeResponse(
         platform="instagram",

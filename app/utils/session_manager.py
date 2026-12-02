@@ -3,6 +3,7 @@ Playwright Session/Cookie Manager
 Saves and loads browser cookies for Facebook, LinkedIn, Pinterest
 """
 
+import base64
 import json
 import logging
 import os
@@ -13,6 +14,150 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 SESSIONS_DIR = Path(os.getenv("SESSIONS_DIR", "./sessions"))
+
+_COOKIE_DOMAINS = {
+    "linkedin": ".linkedin.com",
+    "instagram": ".instagram.com",
+    "pinterest": ".pinterest.com",
+    "facebook": ".facebook.com",
+}
+
+
+def _normalize_cookies(cookies: list[dict], platform: str) -> list[dict]:
+    """Ensure cookies conform to Playwright add_cookies() schema."""
+    default_domain = _COOKIE_DOMAINS.get(platform, f".{platform}.com")
+    normalized: list[dict] = []
+    for c in cookies:
+        if not isinstance(c, dict) or not c.get("name") or c.get("value") is None:
+            continue
+        raw_ss = str(c.get("sameSite") or ("None" if platform == "linkedin" else "Lax")).lower()
+        same_site = {"strict": "Strict", "lax": "Lax", "none": "None"}.get(raw_ss, "Lax")
+        domain = str(c.get("domain") or default_domain)
+        if not domain.startswith(".") and not domain.startswith("http"):
+            if domain.count(".") == 1:
+                domain = "." + domain
+        cookie_obj = {
+            "name": str(c["name"]),
+            "value": str(c["value"]),
+            "domain": domain,
+            "path": str(c.get("path") or "/"),
+            "httpOnly": bool(c.get("httpOnly", False)),
+            "secure": bool(c.get("secure", True)),
+            "sameSite": same_site,
+        }
+        if c.get("expires") not in (None, -1):
+            try:
+                cookie_obj["expires"] = float(c["expires"])
+            except (TypeError, ValueError):
+                pass
+        normalized.append(cookie_obj)
+    return normalized
+
+
+def _load_env_session(platform: str) -> Optional[dict]:
+    """Load optional cloud session JSON/cookies from environment variables without disk writes."""
+    b64_key = f"{platform.upper()}_SESSION_B64"
+    raw_b64 = os.getenv(b64_key, "").strip()
+    if raw_b64:
+        try:
+            decoded = base64.b64decode(raw_b64).decode("utf-8")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, dict) and isinstance(parsed.get("cookies"), list):
+                return {
+                    "cookies": _normalize_cookies(parsed["cookies"], platform),
+                    "user_agent": parsed.get("user_agent"),
+                }
+            if isinstance(parsed, list):
+                return {"cookies": _normalize_cookies(parsed, platform), "user_agent": None}
+        except Exception as e:
+            logger.warning(f"⚠️ Invalid {b64_key} payload (ignored): {type(e).__name__}")
+
+    if platform == "linkedin":
+        li_at = os.getenv("LINKEDIN_LI_AT", "").strip()
+        if li_at:
+            cookies = [{
+                "name": "li_at",
+                "value": li_at,
+                "domain": ".linkedin.com",
+                "path": "/",
+                "httpOnly": True,
+                "secure": True,
+                "sameSite": "None",
+            }]
+            jsid = os.getenv("LINKEDIN_JSESSIONID", "").strip()
+            if jsid:
+                cookies.append({
+                    "name": "JSESSIONID",
+                    "value": jsid,
+                    "domain": ".linkedin.com",
+                    "path": "/",
+                    "httpOnly": False,
+                    "secure": True,
+                    "sameSite": "None",
+                })
+            return {"cookies": cookies, "user_agent": None}
+
+    elif platform == "instagram":
+        sid = os.getenv("INSTAGRAM_SESSIONID", "").strip()
+        if sid:
+            return {
+                "cookies": [{
+                    "name": "sessionid",
+                    "value": sid,
+                    "domain": ".instagram.com",
+                    "path": "/",
+                    "httpOnly": True,
+                    "secure": True,
+                    "sameSite": "Lax",
+                }],
+                "user_agent": None,
+            }
+
+    elif platform == "pinterest":
+        psess = os.getenv("PINTEREST_SESS", "").strip()
+        if psess:
+            return {
+                "cookies": [{
+                    "name": "_pinterest_sess",
+                    "value": psess,
+                    "domain": ".pinterest.com",
+                    "path": "/",
+                    "httpOnly": True,
+                    "secure": True,
+                    "sameSite": "Lax",
+                }],
+                "user_agent": None,
+            }
+
+    elif platform == "facebook":
+        c_user = os.getenv("FACEBOOK_C_USER", "").strip()
+        xs = os.getenv("FACEBOOK_XS", "").strip()
+        if c_user and xs:
+            return {
+                "cookies": [
+                    {
+                        "name": "c_user",
+                        "value": c_user,
+                        "domain": ".facebook.com",
+                        "path": "/",
+                        "httpOnly": False,
+                        "secure": True,
+                        "sameSite": "None",
+                    },
+                    {
+                        "name": "xs",
+                        "value": xs,
+                        "domain": ".facebook.com",
+                        "path": "/",
+                        "httpOnly": True,
+                        "secure": True,
+                        "sameSite": "None",
+                    },
+                ],
+                "user_agent": None,
+            }
+
+    return None
 
 
 def get_session_path(platform: str) -> Path:
@@ -38,22 +183,20 @@ def save_session(platform: str, cookies: list[dict], user_agent: Optional[str] =
 
 
 def load_session(platform: str) -> Optional[dict]:
-    """Load Playwright session (cookies and user agent) from disk."""
+    """Load Playwright session (disk file first, then cloud environment variable fallback)."""
     path = get_session_path(platform)
-    if not path.exists():
-        return None
-    try:
-        with open(path) as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return data
-        elif isinstance(data, list):
-            # Backward compatibility for flat list of cookies
-            return {"cookies": data, "user_agent": None}
-        return None
-    except Exception as e:
-        logger.error(f"Failed to load session for {platform}: {e}")
-        return None
+    if path.exists():
+        try:
+            with open(path) as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            elif isinstance(data, list):
+                return {"cookies": data, "user_agent": None}
+        except Exception as e:
+            logger.error(f"Failed to load session for {platform}: {e}")
+
+    return _load_env_session(platform)
 
 
 def save_cookies(platform: str, cookies: list[dict]) -> bool:
@@ -68,7 +211,7 @@ def load_cookies(platform: str) -> Optional[list[dict]]:
 
 
 def session_exists(platform: str) -> bool:
-    return get_session_path(platform).exists()
+    return get_session_path(platform).exists() or (_load_env_session(platform) is not None)
 
 
 # ── Persistent Profile Management ──────────────────────────────

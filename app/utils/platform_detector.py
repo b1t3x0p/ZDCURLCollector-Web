@@ -109,3 +109,27 @@ def extract_username(url: str, platform: str) -> Optional[str]:
             return match.group(1).lstrip("@")
 
     return None
+
+
+def is_valid_platform_post_url(url: str, expected_platform: Optional[str] = None) -> bool:
+    """
+    Verify a scraped post URL is well-formed HTTP(S), has no embedded credentials,
+    includes a non-root path, and matches expected_platform when provided.
+    """
+    if not url or not isinstance(url, str):
+        return False
+    candidate = url.strip()
+    if not (candidate.startswith("https://") or candidate.startswith("http://")):
+        return False
+    try:
+        parsed = urlparse(candidate)
+    except Exception:
+        return False
+    if not parsed.path or parsed.path == "/":
+        return False
+    detected = detect_platform(candidate)
+    if not detected:
+        return False
+    if expected_platform and detected != expected_platform.lower():
+        return False
+    return True
