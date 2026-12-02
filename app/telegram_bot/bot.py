@@ -151,21 +151,22 @@ async def _send_message_with_fallback(
     1. Direct connection (fast timeout: 4s)
     2. Verified working proxies from proxy/working_tg_proxies.txt
     """
-    # 1. Try Direct first
-    try:
-        logger.info(f"📤 Attempting direct Telegram send to {chat_id}...")
-        request = HTTPXRequest(connect_timeout=4.0, read_timeout=15.0)
-        async with Bot(token=os.getenv("TELEGRAM_BOT_TOKEN"), request=request) as bot:
-            await bot.send_message(
-                chat_id=chat_id,
-                text=text,
-                parse_mode=parse_mode,
-                disable_web_page_preview=disable_web_page_preview,
-            )
-            logger.info("✅ Direct Telegram send succeeded!")
-            return True
-    except Exception as e:
-        logger.warning(f"⚠️ Direct Telegram send failed/timed out: {e}")
+    # 1. Try Direct first (up to 2 attempts with 12s connect timeout for IPv6->IPv4 fallback)
+    for direct_attempt in range(1, 3):
+        try:
+            logger.info(f"📤 Attempting direct Telegram send to {chat_id} (attempt {direct_attempt}/2)...")
+            request = HTTPXRequest(connect_timeout=12.0, read_timeout=20.0)
+            async with Bot(token=os.getenv("TELEGRAM_BOT_TOKEN"), request=request) as bot:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=text,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
+                logger.info("✅ Direct Telegram send succeeded!")
+                return True
+        except Exception as e:
+            logger.warning(f"⚠️ Direct Telegram send attempt {direct_attempt} failed/timed out: {e}")
 
     # 2. Try verified working proxies
     working_proxies = [

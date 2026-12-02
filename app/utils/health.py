@@ -86,7 +86,7 @@ async def _probe_telegram_readonly() -> dict[str, Any]:
         from telegram import Bot
         from telegram.request import HTTPXRequest
 
-        request = HTTPXRequest(connect_timeout=5.0, read_timeout=10.0)
+        request = HTTPXRequest(connect_timeout=10.0, read_timeout=15.0)
         async with Bot(token=tg["bot_token"], request=request) as bot:
             me = await bot.get_me()
         return {
