@@ -191,13 +191,19 @@ def test_static_ui_hardened():
     assert "section.innerHTML" not in html
     assert "reportDiv.innerHTML" not in html
     assert "isSafeHttpUrl" in html
-    assert 'type="number" id="max-posts-manual"' in html
-    assert 'type="number" id="max-posts-upload"' in html
+    assert 'id="max-posts-manual"' not in html
+    assert 'id="max-posts-upload"' not in html
+    assert "Max posts per profile" not in html
     assert "API_AUTH_TOKEN" not in html
     assert "zdc_api_token" not in html
     assert "logoutSession" in html
     assert "getCsrfToken" in html
     assert "X-CSRF-Token" in html
+
+    login_html = (PROJECT_ROOT / "static" / "login.html").read_text(encoding="utf-8")
+    assert "Yeh sab kuchh" in login_html
+    assert "https://www.linkedin.com/in/b1t3x0p/" in login_html
+    assert "@b1t3x0p" in login_html
 
 
 def test_docker_and_ignore_files():

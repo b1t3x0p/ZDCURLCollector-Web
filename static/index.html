@@ -728,11 +728,6 @@ https://www.pinterest.com/username/"></textarea>
                     <div class="form-hint">Supports: Instagram, YouTube, Facebook, LinkedIn, Pinterest</div>
                 </div>
 
-                <div class="form-group">
-                    <label for="max-posts-manual">Max posts per profile (1–50)</label>
-                    <input type="number" id="max-posts-manual" min="1" max="50" value="1">
-                </div>
-
                 <div class="progress-info" id="progress-info-manual" style="display: none; margin-top: 15px; margin-bottom: 5px; font-size: 0.88rem; color: var(--text-secondary); justify-content: space-between; width: 100%;">
                     <span id="progress-text-manual">0% (0/0 completed)</span>
                     <span id="progress-time-manual" style="color: var(--accent-cyan);">Remaining: ~0m</span>
@@ -768,11 +763,6 @@ https://www.pinterest.com/username/"></textarea>
                     <span>📎</span>
                     <span class="file-name" id="file-name"></span>
                     <button class="file-remove" onclick="clearFile()">✕</button>
-                </div>
-
-                <div class="form-group" style="margin-top: 16px;">
-                    <label for="max-posts-upload">Max posts per profile (1–50)</label>
-                    <input type="number" id="max-posts-upload" min="1" max="50" value="1">
                 </div>
 
                 <div class="progress-info" id="progress-info-upload" style="display: none; margin-top: 15px; margin-bottom: 5px; font-size: 0.88rem; color: var(--text-secondary); justify-content: space-between; width: 100%;">
@@ -1168,8 +1158,7 @@ https://facebook.com/other</pre>
         async function handleManualScrape() {
             const brand = document.getElementById('brand-name').value.trim();
             const urlsRaw = document.getElementById('urls-input').value.trim();
-            const rawMax = parseInt(document.getElementById('max-posts-manual').value, 10);
-            const maxPosts = Number.isFinite(rawMax) ? Math.min(50, Math.max(1, rawMax)) : 1;
+            const maxPosts = 1;
 
             if (!urlsRaw) {
                 showToast('Please enter at least one URL', 'error');
@@ -1228,8 +1217,7 @@ https://facebook.com/other</pre>
                 return;
             }
 
-            const rawMax = parseInt(document.getElementById('max-posts-upload').value, 10);
-            const maxPosts = Number.isFinite(rawMax) ? Math.min(50, Math.max(1, rawMax)) : 1;
+            const maxPosts = 1;
 
             const btn = document.getElementById('btn-scrape-upload');
             btn.classList.add('loading');
