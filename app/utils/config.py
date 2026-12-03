@@ -118,11 +118,11 @@ def get_proxy_config() -> dict[str, Any]:
 def get_scraping_limits() -> dict[str, int]:
     return {
         "max_upload_bytes": get_env_int("MAX_UPLOAD_BYTES", 2 * 1024 * 1024, 1024),
-        "max_urls_per_job": get_env_int("MAX_URLS_PER_JOB", 25, 1),
+        "max_urls_per_job": get_env_int("MAX_URLS_PER_JOB", 500, 1),
         "max_concurrent_jobs": get_env_int("MAX_CONCURRENT_JOBS", 2, 1),
         "max_concurrent_browsers": get_env_int("MAX_CONCURRENT_BROWSERS", 1, 1),
         "scrape_url_timeout_seconds": get_env_int("SCRAPE_URL_TIMEOUT_SECONDS", 120, 5),
-        "job_timeout_seconds": get_env_int("JOB_TIMEOUT_SECONDS", 900, 10),
+        "job_timeout_seconds": get_env_int("JOB_TIMEOUT_SECONDS", 10800, 10),
         "scrape_rate_limit_max": get_env_int("SCRAPE_RATE_LIMIT_MAX", 15, 1),
         "scrape_rate_limit_window": get_env_int("SCRAPE_RATE_LIMIT_WINDOW", 60, 1),
     }

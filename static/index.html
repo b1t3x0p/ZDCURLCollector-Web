@@ -1077,10 +1077,19 @@ https://facebook.com/other</pre>
                 progressTime.textContent = 'Estimating time...';
             }
 
+            let pollErrors = 0;
             const pollInterval = setInterval(async () => {
                 try {
                     const response = await apiFetch(`/api/status/${encodeURIComponent(runId)}`);
-                    const data = await parseJSONResponse(response);
+                    if (!response.ok) {
+                        const errData = await parseJSONResponse(response).catch(() => ({}));
+                        clearInterval(pollInterval);
+                        showToast('Polling error: ' + (errData.detail || `HTTP ${response.status}`), 'error');
+                        resetButtonState(btn, progressBar, progressFill);
+                        return;
+                    }
+                    const data = await response.json();
+                    pollErrors = 0;
                     
                     // Update progress bar & text
                     if (data.total > 0) {
@@ -1132,9 +1141,12 @@ https://facebook.com/other</pre>
                         resetButtonState(btn, progressBar, progressFill);
                     }
                 } catch (err) {
-                    clearInterval(pollInterval);
-                    showToast('Polling error: ' + err.message, 'error');
-                    resetButtonState(btn, progressBar, progressFill);
+                    pollErrors += 1;
+                    if (pollErrors >= 5) {
+                        clearInterval(pollInterval);
+                        showToast('Polling error: ' + err.message, 'error');
+                        resetButtonState(btn, progressBar, progressFill);
+                    }
                 }
             }, 3000);
         }

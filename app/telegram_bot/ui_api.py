@@ -51,7 +51,7 @@ MAX_URLS_PER_JOB = _DEFAULT_LIMITS["max_urls_per_job"]
 MAX_CONCURRENT_JOBS = _DEFAULT_LIMITS["max_concurrent_jobs"]
 SCRAPE_URL_TIMEOUT_SECONDS = _DEFAULT_LIMITS["scrape_url_timeout_seconds"]
 JOB_TIMEOUT_SECONDS = _DEFAULT_LIMITS["job_timeout_seconds"]
-RUN_RETENTION_SECONDS = int(os.getenv("RUN_RETENTION_SECONDS", "3600"))
+RUN_RETENTION_SECONDS = int(os.getenv("RUN_RETENTION_SECONDS", "14400"))
 
 
 def clear_runtime_job_state() -> None:

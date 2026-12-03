@@ -218,3 +218,34 @@ def test_dashboard_health_panel_states_present():
     assert "DISCONNECTED" in html
     assert "API_AUTH_TOKEN" not in html
     assert "ACCESS_PASSWORD" not in html
+
+
+def test_large_batch_200_url_upload_limit(master_env):
+    from app import main as app_main
+    from app.models.schemas import ScrapeResponse
+    from app.telegram_bot import ui_api as ui_mod
+    from app.utils.config import get_scraping_limits
+
+    limits = get_scraping_limits()
+    assert limits["max_urls_per_job"] >= 200
+    assert limits["job_timeout_seconds"] >= 10800
+
+    client = TestClient(app_main.app)
+    r_login = client.post("/api/auth/login", json={"password": "MasterBenchPass!2026"})
+    csrf = {"X-CSRF-Token": r_login.cookies["zdc_csrf"]}
+
+    lines = ["BatchBrand:\n"] + [f"https://www.youtube.com/@brand{i}\n" for i in range(200)]
+    payload_bytes = "".join(lines).encode("utf-8")
+
+    with patch.object(
+        ui_mod,
+        "scrape_profile",
+        new=AsyncMock(return_value=ScrapeResponse(platform="youtube", profile_url="https://www.youtube.com/@brand0", posts_found=0, posts=[])),
+    ), patch("asyncio.sleep", new=AsyncMock()):
+        res = client.post(
+            "/api/upload-and-post",
+            files={"file": ("AllPlatFormLinks.txt", payload_bytes, "text/plain")},
+            headers=csrf,
+        )
+    assert res.status_code == 200
+    assert res.json().get("run_id")
