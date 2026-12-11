@@ -5,6 +5,7 @@ Never logs SMTP passwords or raw secret values.
 """
 
 import asyncio
+import base64
 import html
 import logging
 import smtplib
@@ -13,6 +14,8 @@ from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Optional
+
+import httpx
 
 from app.utils.config import get_smtp_config
 from app.utils.security import sanitize_error_message
@@ -136,11 +139,85 @@ def _send_smtp_sync(
         return False, safe_err
 
 
+async def _send_via_webhook(
+    cfg: dict[str, Any],
+    subject: str,
+    text_body: str,
+    html_body: Optional[str],
+    attachment_path: Optional[Path],
+) -> tuple[bool, str]:
+    payload: dict[str, Any] = {
+        "to": ", ".join(cfg["recipients"]),
+        "subject": subject,
+        "text": text_body,
+        "html": html_body or "",
+    }
+    if cfg.get("webhook_secret"):
+        payload["secret"] = cfg["webhook_secret"]
+    if attachment_path and attachment_path.is_file():
+        payload["attachment_name"] = attachment_path.name
+        payload["attachment_b64"] = base64.b64encode(attachment_path.read_bytes()).decode("ascii")
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            resp = await client.post(cfg["webhook_url"], json=payload)
+        if resp.status_code < 400:
+            logger.info(f"📧 Daily report relayed via HTTPS webhook to {payload['to']}")
+            return True, f"Email relayed via HTTPS webhook to {payload['to']}"
+        return False, sanitize_error_message(f"Webhook returned HTTP {resp.status_code}")
+    except Exception as e:
+        return False, sanitize_error_message(str(e))
+
+
+async def _send_via_resend(
+    cfg: dict[str, Any],
+    subject: str,
+    text_body: str,
+    html_body: Optional[str],
+    attachment_path: Optional[Path],
+) -> tuple[bool, str]:
+    from_addr = cfg["from_addr"] or "ZDCURLCollector <onboarding@resend.dev>"
+    if from_addr.endswith("@gmail.com"):
+        from_addr = "ZDCURLCollector <onboarding@resend.dev>"
+    payload: dict[str, Any] = {
+        "from": from_addr,
+        "to": cfg["recipients"],
+        "subject": subject,
+        "text": text_body,
+    }
+    if html_body:
+        payload["html"] = html_body
+    if attachment_path and attachment_path.is_file():
+        payload["attachments"] = [
+            {
+                "filename": attachment_path.name,
+                "content": base64.b64encode(attachment_path.read_bytes()).decode("ascii"),
+            }
+        ]
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {cfg['resend_api_key']}"},
+                json=payload,
+            )
+        if resp.status_code < 400:
+            return True, f"Email sent via Resend to {', '.join(cfg['recipients'])}"
+        return False, sanitize_error_message(f"Resend returned HTTP {resp.status_code}: {resp.text[:160]}")
+    except Exception as e:
+        return False, sanitize_error_message(str(e))
+
+
 async def send_daily_report_email(
     subject: str,
     text_body: str,
     html_body: Optional[str] = None,
     attachment_path: Optional[Path] = None,
 ) -> tuple[bool, str]:
-    """Send an email report over TLS/STARTTLS SMTP without blocking the event loop."""
+    """Send an email report preferring HTTPS relays (cloud-safe on Render/Actions) then direct SMTP."""
+    cfg = get_smtp_config()
+    if cfg.get("webhook_url"):
+        return await _send_via_webhook(cfg, subject, text_body, html_body, attachment_path)
+    if cfg.get("resend_api_key"):
+        return await _send_via_resend(cfg, subject, text_body, html_body, attachment_path)
     return await asyncio.to_thread(_send_smtp_sync, subject, text_body, html_body, attachment_path)

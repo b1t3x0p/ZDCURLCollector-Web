@@ -131,7 +131,7 @@ def get_scraping_limits() -> dict[str, int]:
 
 
 def get_smtp_config() -> dict[str, Any]:
-    """Return SMTP configuration from environment (never logs credentials)."""
+    """Return email delivery configuration (SMTP or HTTPS webhook/Resend; never logs secrets)."""
     host = get_env_str("SMTP_HOST", "smtp.gmail.com")
     username = get_env_str("SMTP_USERNAME")
     raw_password = os.getenv("SMTP_PASSWORD", "")
@@ -140,6 +140,11 @@ def get_smtp_config() -> dict[str, Any]:
     sender = get_env_str("SMTP_FROM") or username
     raw_to = get_env_str("EMAIL_TO") or username
     recipients = [addr.strip() for addr in raw_to.split(",") if addr.strip()]
+    webhook_url = get_env_str("MAIL_WEBHOOK_URL")
+    webhook_secret = get_env_str("MAIL_WEBHOOK_SECRET")
+    resend_api_key = get_env_str("RESEND_API_KEY")
+    smtp_ok = bool(host and username and password and recipients)
+    https_ok = bool(recipients and (webhook_url or resend_api_key))
     return {
         "host": host,
         "port": get_env_int("SMTP_PORT", 587, 1),
@@ -147,7 +152,11 @@ def get_smtp_config() -> dict[str, Any]:
         "password": password,
         "from_addr": sender,
         "recipients": recipients,
-        "configured": bool(host and username and password and recipients),
+        "webhook_url": webhook_url,
+        "webhook_secret": webhook_secret,
+        "resend_api_key": resend_api_key,
+        "configured": smtp_ok or https_ok,
+        "has_https_relay": bool(webhook_url or resend_api_key),
     }
 
 
@@ -264,12 +273,25 @@ def get_integration_inventory() -> dict[str, dict[str, Any]]:
         },
         "smtp": {
             "configured": bool(get_smtp_config()["configured"]),
+            "has_https_relay": bool(get_smtp_config()["has_https_relay"]),
             "present_vars": [
-                k for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_TO") if get_env_str(k)
+                k
+                for k in (
+                    "SMTP_HOST",
+                    "SMTP_PORT",
+                    "SMTP_USERNAME",
+                    "SMTP_PASSWORD",
+                    "EMAIL_TO",
+                    "MAIL_WEBHOOK_URL",
+                    "RESEND_API_KEY",
+                )
+                if get_env_str(k)
             ],
             "missing_vars": [
                 k for k in ("SMTP_USERNAME", "SMTP_PASSWORD") if not get_env_str(k)
-            ],
+            ]
+            if not get_smtp_config()["has_https_relay"]
+            else [],
         },
         "daily_automation": {
             "configured": bool(get_daily_links_text()[0]) and bool(get_smtp_config()["configured"]),

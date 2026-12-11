@@ -249,6 +249,7 @@ async def run_integration_health_checks(live: bool = False) -> dict[str, Any]:
         "proxy": inventory["proxy"],
         "smtp": {
             "configured": inventory["smtp"]["configured"],
+            "has_https_relay": inventory["smtp"].get("has_https_relay", False),
             "status": "CONNECTED" if inventory["smtp"]["configured"] else "DISCONNECTED",
             "missing_vars": inventory["smtp"]["missing_vars"],
         },

@@ -212,3 +212,50 @@ def test_cron_daily_run_max_brands_slices_cleanly(daily_env, monkeypatch):
         body = resp.json()
         assert body["brands"] == 1
         assert body["total_urls"] == 1
+
+
+def test_https_webhook_email_relay_attaches_report(daily_env, monkeypatch):
+    from app.utils import emailer
+
+    monkeypatch.setenv("MAIL_WEBHOOK_URL", "https://script.google.com/macros/s/fake/exec")
+    monkeypatch.setenv("MAIL_WEBHOOK_SECRET", "hook_sec_123")
+    report_file = daily_env / "relay_out.txt"
+    report_file.write_text("BrandOne\nhttps://www.youtube.com/shorts/abc123\n", encoding="utf-8")
+
+    posted = []
+
+    class FakeResp:
+        status_code = 200
+        text = '{"ok":true}'
+
+    class FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            posted.append((url, json))
+            return FakeResp()
+
+    with patch.object(emailer.httpx, "AsyncClient", FakeClient):
+        ok, detail = asyncio.run(
+            emailer.send_daily_report_email(
+                subject="Webhook Test",
+                text_body="Summary text",
+                html_body="<p>Summary</p>",
+                attachment_path=report_file,
+            )
+        )
+
+    assert ok is True
+    assert "HTTPS webhook" in detail
+    assert len(posted) == 1
+    assert posted[0][0] == "https://script.google.com/macros/s/fake/exec"
+    assert posted[0][1]["secret"] == "hook_sec_123"
+    assert posted[0][1]["attachment_name"] == "relay_out.txt"
+    assert base64.b64decode(posted[0][1]["attachment_b64"]).decode("utf-8").startswith("BrandOne")
