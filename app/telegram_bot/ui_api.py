@@ -1052,20 +1052,23 @@ async def trigger_daily_run(
     request: Request,
     background_tasks: BackgroundTasks,
     max_brands: Optional[int] = None,
+    send_email: bool = True,
     owner_id: str = Depends(require_api_auth),
 ):
     """
     Run the configured master brand/links file and email the generated report file over SMTP.
-    Optional max_brands limits the run to the first N brands (useful for 1-brand live verification).
+    Optional max_brands limits the run to the first N brands; send_email=false skips server-side SMTP
+    when an external runner (e.g. GitHub Actions) fetches /output/{file} and sends email itself.
     """
     enforce_scrape_rate_limit(request)
 
-    smtp_cfg = get_smtp_config()
-    if not smtp_cfg["configured"]:
-        raise HTTPException(
-            status_code=500,
-            detail="SMTP email settings not configured (SMTP_USERNAME, SMTP_PASSWORD, EMAIL_TO)",
-        )
+    if send_email:
+        smtp_cfg = get_smtp_config()
+        if not smtp_cfg["configured"]:
+            raise HTTPException(
+                status_code=500,
+                detail="SMTP email settings not configured (SMTP_USERNAME, SMTP_PASSWORD, EMAIL_TO)",
+            )
 
     send_telegram = get_env_bool("DAILY_EMAIL_SEND_TELEGRAM", True)
     if send_telegram and not os.getenv("TELEGRAM_CHANNEL_ID", "").strip():
@@ -1119,7 +1122,7 @@ async def trigger_daily_run(
 
     logger.info(
         f"⏰ [DAILY CRON {run_id}] Queued {len(brands)} brand(s), {total_urls} URLs from {source_label} "
-        f"(send_email=True, send_telegram={send_telegram})"
+        f"(send_email={send_email}, send_telegram={send_telegram})"
     )
 
     background_tasks.add_task(
@@ -1129,7 +1132,7 @@ async def trigger_daily_run(
             run_id,
             brands,
             max_posts,
-            send_email=True,
+            send_email=send_email,
             send_telegram=send_telegram,
         ),
     )

@@ -116,11 +116,11 @@ def _send_smtp_sync(
     ctx = ssl.create_default_context()
     try:
         if cfg["port"] == 465:
-            with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=30, context=ctx) as server:
+            with smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=10, context=ctx) as server:
                 server.login(cfg["username"], cfg["password"])
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(cfg["host"], cfg["port"], timeout=30) as server:
+            with smtplib.SMTP(cfg["host"], cfg["port"], timeout=10) as server:
                 server.ehlo()
                 server.starttls(context=ctx)
                 server.ehlo()
@@ -130,6 +130,8 @@ def _send_smtp_sync(
         return True, f"Email sent to {', '.join(cfg['recipients'])}"
     except Exception as e:
         safe_err = sanitize_error_message(str(e))
+        if "unreachable" in safe_err.lower() or "timed out" in safe_err.lower():
+            safe_err = f"{safe_err} (note: some cloud free tiers like Render Free block outbound SMTP ports 465/587; GitHub Actions cron relays email via HTTPS)"
         logger.error(f"❌ SMTP send failed: {safe_err}")
         return False, safe_err
 

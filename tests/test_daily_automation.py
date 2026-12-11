@@ -207,7 +207,7 @@ def test_cron_daily_run_max_brands_slices_cleanly(daily_env, monkeypatch):
         "send_daily_report_email",
         new=AsyncMock(return_value=(True, "Email sent to dest@example.com")),
     ), patch("asyncio.sleep", new=AsyncMock()):
-        resp = client.post("/api/cron/daily-run?max_brands=1", headers=headers)
+        resp = client.post("/api/cron/daily-run?max_brands=1&send_email=false", headers=headers)
         assert resp.status_code == 200
         body = resp.json()
         assert body["brands"] == 1
