@@ -16,6 +16,11 @@ on:
         required: false
         default: 'true'
         type: string
+      smtp_test_only:
+        description: 'Run SMTP connectivity test only without scraping (true/false)'
+        required: false
+        default: 'false'
+        type: string
 
 concurrency:
   group: zdcurl-daily-run
@@ -46,6 +51,7 @@ jobs:
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           MAX_BRANDS: ${{ github.event.inputs.max_brands || '' }}
           SEND_TELEGRAM: ${{ github.event.inputs.send_telegram || 'true' }}
+          SMTP_TEST_ONLY: ${{ github.event.inputs.smtp_test_only || 'false' }}
         run: |
           python3 - <<'PY'
           import html
@@ -91,74 +97,91 @@ jobs:
               status, raw = request_raw(method, path, body=body, timeout=timeout)
               return status, json.loads(raw.decode("utf-8"))
 
-          # 1. Wake Render Free instance cleanly
-          for attempt in range(1, 13):
-              try:
-                  with urllib.request.urlopen(f"{base_url}/health", timeout=20) as r:
-                      if r.status == 200:
-                          print(f"Render /health is awake (attempt {attempt}).")
-                          break
-              except Exception as exc:
-                  print(f"Waiting for Render wake-up ({attempt}/12): {exc}")
-                  time.sleep(10)
+          smtp_test_only = os.environ.get("SMTP_TEST_ONLY", "false").strip().lower() == "true"
+          print(
+              f"SMTP_CHECK user_has_at={'@' in smtp_user} user_len={len(smtp_user)} "
+              f"pass_len={len(smtp_pass)} to_has_at={'@' in email_to}"
+          )
+
+          if smtp_test_only:
+              final_state = {
+                  "output_file": "smtp_test.txt",
+                  "brand_results": {},
+                  "brands_processed": 0,
+                  "total_new_posts": 0,
+                  "total": 0,
+              }
+              output_name = "smtp_test.txt"
+              report_bytes = b"SMTP connectivity verification from GitHub Actions.\n"
           else:
-              print("ERROR: Render service did not respond to /health in time.", file=sys.stderr)
-              sys.exit(1)
-
-          # 2. Trigger daily batch run on Render (GitHub Actions handles SMTP)
-          max_brands = os.environ.get("MAX_BRANDS", "").strip()
-          send_tg = os.environ.get("SEND_TELEGRAM", "true").strip().lower()
-          cron_path = "/api/cron/daily-run?send_email=false"
-          if send_tg in ("true", "false"):
-              cron_path += f"&send_telegram={send_tg}"
-          if max_brands.isdigit() and int(max_brands) >= 1:
-              cron_path += f"&max_brands={int(max_brands)}"
-          try:
-              status, data = request_json("POST", cron_path, body=b"{}", timeout=30)
-          except urllib.error.HTTPError as err:
-              err_body = err.read().decode("utf-8", errors="ignore")
-              if err.code == 409:
-                  print(f"Daily batch already running: {err_body}")
-                  sys.exit(0)
-              print(f"ERROR triggering /api/cron/daily-run: HTTP {err.code} {err_body}", file=sys.stderr)
-              sys.exit(1)
-
-          run_id = data.get("run_id")
-          print(f"Queued {run_id}: {data.get('brands')} brands, {data.get('total_urls')} URLs ({data.get('links_source')})")
-          if not run_id:
-              sys.exit(1)
-
-          # 3. Poll status every 60s to keep Render Free awake until completion
-          final_state = None
-          for poll in range(1, 151):
-              time.sleep(60)
-              try:
-                  _, st = request_json("GET", f"/api/status/{run_id}", timeout=30)
-              except Exception as exc:
-                  print(f"Poll {poll}: transient error ({exc}); continuing...")
-                  continue
-
-              state = st.get("status")
-              print(
-                  f"Poll {poll}: status={state} progress={st.get('progress')}/{st.get('total')} "
-                  f"new_posts={st.get('total_new_posts')}"
-              )
-              if state in ("completed", "succeeded"):
-                  final_state = st
-                  break
-              if state in ("failed", "cancelled"):
-                  print(f"ERROR: Daily run ended with status={state}: {st.get('error')}", file=sys.stderr)
+              # 1. Wake Render Free instance cleanly
+              for attempt in range(1, 13):
+                  try:
+                      with urllib.request.urlopen(f"{base_url}/health", timeout=20) as r:
+                          if r.status == 200:
+                              print(f"Render /health is awake (attempt {attempt}).")
+                              break
+                  except Exception as exc:
+                      print(f"Waiting for Render wake-up ({attempt}/12): {exc}")
+                      time.sleep(10)
+              else:
+                  print("ERROR: Render service did not respond to /health in time.", file=sys.stderr)
                   sys.exit(1)
 
-          if not final_state:
-              print("ERROR: Timed out polling daily run after 150 minutes.", file=sys.stderr)
-              sys.exit(1)
+              # 2. Trigger daily batch run on Render (GitHub Actions handles SMTP)
+              max_brands = os.environ.get("MAX_BRANDS", "").strip()
+              send_tg = os.environ.get("SEND_TELEGRAM", "true").strip().lower()
+              cron_path = "/api/cron/daily-run?send_email=false"
+              if send_tg in ("true", "false"):
+                  cron_path += f"&send_telegram={send_tg}"
+              if max_brands.isdigit() and int(max_brands) >= 1:
+                  cron_path += f"&max_brands={int(max_brands)}"
+              try:
+                  status, data = request_json("POST", cron_path, body=b"{}", timeout=30)
+              except urllib.error.HTTPError as err:
+                  err_body = err.read().decode("utf-8", errors="ignore")
+                  if err.code == 409:
+                      print(f"Daily batch already running: {err_body}")
+                      sys.exit(0)
+                  print(f"ERROR triggering /api/cron/daily-run: HTTP {err.code} {err_body}", file=sys.stderr)
+                  sys.exit(1)
 
-          # 4. Download generated .txt report over HTTPS and email via Gmail SMTP
-          output_name = final_state.get("output_file") or f"daily_report_{datetime.now(timezone.utc).strftime('%Y%m%d')}.txt"
-          report_bytes = b""
-          if final_state.get("output_file"):
-              _, report_bytes = request_raw("GET", f"/output/{output_name}", timeout=30)
+              run_id = data.get("run_id")
+              print(f"Queued {run_id}: {data.get('brands')} brands, {data.get('total_urls')} URLs ({data.get('links_source')})")
+              if not run_id:
+                  sys.exit(1)
+
+              # 3. Poll status every 60s to keep Render Free awake until completion
+              final_state = None
+              for poll in range(1, 151):
+                  time.sleep(60)
+                  try:
+                      _, st = request_json("GET", f"/api/status/{run_id}", timeout=30)
+                  except Exception as exc:
+                      print(f"Poll {poll}: transient error ({exc}); continuing...")
+                      continue
+
+                  state = st.get("status")
+                  print(
+                      f"Poll {poll}: status={state} progress={st.get('progress')}/{st.get('total')} "
+                      f"new_posts={st.get('total_new_posts')}"
+                  )
+                  if state in ("completed", "succeeded"):
+                      final_state = st
+                      break
+                  if state in ("failed", "cancelled"):
+                      print(f"ERROR: Daily run ended with status={state}: {st.get('error')}", file=sys.stderr)
+                      sys.exit(1)
+
+              if not final_state:
+                  print("ERROR: Timed out polling daily run after 150 minutes.", file=sys.stderr)
+                  sys.exit(1)
+
+              # 4. Download generated .txt report over HTTPS and email via Gmail SMTP
+              output_name = final_state.get("output_file") or f"daily_report_{datetime.now(timezone.utc).strftime('%Y%m%d')}.txt"
+              report_bytes = b""
+              if final_state.get("output_file"):
+                  _, report_bytes = request_raw("GET", f"/output/{output_name}", timeout=30)
 
           ist_now = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M IST")
           brand_results = final_state.get("brand_results") or {}
@@ -214,6 +237,7 @@ jobs:
               try:
                   if mode == "ssl":
                       with smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30, context=ctx) as server:
+                          print(f"SMTP {mode}:{port} esmtp_auth={server.esmtp_features.get('auth')}")
                           server.login(smtp_user, smtp_pass)
                           server.send_message(msg)
                   else:
@@ -221,6 +245,7 @@ jobs:
                           server.ehlo()
                           server.starttls(context=ctx)
                           server.ehlo()
+                          print(f"SMTP {mode}:{port} esmtp_auth={server.esmtp_features.get('auth')}")
                           server.login(smtp_user, smtp_pass)
                           server.send_message(msg)
                   print(f"Daily report emailed successfully via {mode}:{port} with attachment {output_name}.")
