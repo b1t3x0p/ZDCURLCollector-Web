@@ -5,6 +5,12 @@ on:
     # 01:30 UTC == 07:00 AM IST daily
     - cron: '30 1 * * *'
   workflow_dispatch:
+    inputs:
+      max_brands:
+        description: 'Optional limit (e.g. 1 for testing; leave blank for all brands)'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: zdcurl-daily-run
@@ -33,6 +39,7 @@ jobs:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          MAX_BRANDS: ${{ github.event.inputs.max_brands || '' }}
         run: |
           python3 - <<'PY'
           import html
@@ -93,8 +100,12 @@ jobs:
               sys.exit(1)
 
           # 2. Trigger daily batch run on Render (GitHub Actions handles SMTP over port 587)
+          max_brands = os.environ.get("MAX_BRANDS", "").strip()
+          cron_path = "/api/cron/daily-run?send_email=false"
+          if max_brands.isdigit() and int(max_brands) >= 1:
+              cron_path += f"&max_brands={int(max_brands)}"
           try:
-              status, data = request_json("POST", "/api/cron/daily-run?send_email=false", body=b"{}", timeout=30)
+              status, data = request_json("POST", cron_path, body=b"{}", timeout=30)
           except urllib.error.HTTPError as err:
               err_body = err.read().decode("utf-8", errors="ignore")
               if err.code == 409:
