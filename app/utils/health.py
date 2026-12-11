@@ -247,5 +247,11 @@ async def run_integration_health_checks(live: bool = False) -> dict[str, Any]:
             "missing_vars": inventory["render"]["missing_vars"],
         },
         "proxy": inventory["proxy"],
+        "smtp": {
+            "configured": inventory["smtp"]["configured"],
+            "status": "CONNECTED" if inventory["smtp"]["configured"] else "DISCONNECTED",
+            "missing_vars": inventory["smtp"]["missing_vars"],
+        },
+        "daily_automation": inventory["daily_automation"],
         "platforms": platforms,
     }

@@ -65,3 +65,21 @@ services:
         value: "14400"
       - key: DEBUG_SCREENSHOTS
         value: "false"
+      - key: SMTP_HOST
+        value: "smtp.gmail.com"
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: EMAIL_TO
+        sync: false
+      - key: LINKS_FILE_B64
+        sync: false
+      - key: DAILY_EMAIL_SEND_TELEGRAM
+        value: "true"
+      - key: DAILY_RUN_MAX_POSTS
+        value: "1"

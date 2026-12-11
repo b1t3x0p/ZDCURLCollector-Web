@@ -24,8 +24,16 @@ from pydantic import BaseModel, Field
 from app.scrapers.router import scrape_profile
 from app.telegram_bot.bot import send_brand_message
 from app.telegram_bot.dedup import is_new, mark_sent
-from app.utils.config import get_scraping_limits, get_telegram_config
+from app.utils.config import (
+    get_daily_links_text,
+    get_env_bool,
+    get_env_int,
+    get_scraping_limits,
+    get_smtp_config,
+    get_telegram_config,
+)
 from app.utils.date_parser import is_recent_post
+from app.utils.emailer import build_daily_report_email_bodies, send_daily_report_email
 from app.utils.health import record_platform_run_stats, run_integration_health_checks
 from app.utils.platform_detector import detect_platform, is_valid_platform_post_url, normalize_post_url
 from app.utils.security import (
@@ -772,11 +780,17 @@ async def scrape_and_post(
     }
 
 
-async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], max_posts: int):
-    """Background task to run file upload scrape and post results to Telegram."""
+async def background_upload_and_post(
+    run_id: str,
+    brands: dict[str, list[str]],
+    max_posts: int,
+    send_email: bool = False,
+    send_telegram: bool = True,
+):
+    """Background task to run file upload scrape, post to Telegram, and optionally email the output report."""
     max_posts = max(1, min(50, int(max_posts)))
     channel_id = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
-    if not channel_id:
+    if send_telegram and not channel_id:
         active_runs[run_id]["status"] = "failed"
         active_runs[run_id]["error"] = "TELEGRAM_CHANNEL_ID not configured"
         active_runs[run_id]["_updated_at"] = time.monotonic()
@@ -784,8 +798,8 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
 
     handler, log_file, out_filename = setup_run_logging("file")
     logger.info(
-        f"📥 [BG RUN {run_id}] File upload: {len(brands)} brands, max_posts={max_posts}. "
-        f"Logging to {log_file}"
+        f"📥 [BG RUN {run_id}] File upload: {len(brands)} brands, max_posts={max_posts}, "
+        f"send_telegram={send_telegram}, send_email={send_email}. Logging to {log_file}"
     )
 
     brand_results = {}
@@ -793,6 +807,7 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
     brands_processed = 0
     shared_by_brand = {}
     processed_count = 0
+    pending_mark_urls: list[str] = []
 
     try:
         brand_items = list(brands.items())
@@ -815,16 +830,32 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
                 if r.get("status") == "error" and r.get("platform", "unknown") != "unknown"
             ]
 
-            sent_count, delivered = await _deliver_brand_results(
-                brand_name=brand_name,
-                results=results,
-                all_scrape_responses=all_scrape_responses,
-                channel_id=channel_id,
-                failed_platforms=failed_platforms,
-            )
-            if all_scrape_responses and delivered:
-                brands_processed += 1
-                total_sent += sent_count
+            if send_telegram:
+                sent_count, delivered = await _deliver_brand_results(
+                    brand_name=brand_name,
+                    results=results,
+                    all_scrape_responses=all_scrape_responses,
+                    channel_id=channel_id,
+                    failed_platforms=failed_platforms,
+                )
+                if all_scrape_responses and delivered:
+                    brands_processed += 1
+                    total_sent += sent_count
+            else:
+                brand_new = 0
+                for resp in all_scrape_responses:
+                    for post in resp.posts:
+                        pending_mark_urls.append(post.post_url)
+                        brand_new += 1
+                for r in results:
+                    if r.get("status_detail") == "pending_send":
+                        cnt = len(r.get("posts") or [])
+                        r["posts_sent"] = cnt
+                        r["status_detail"] = "collected_for_email"
+                        r["message"] = f"{cnt} post(s) included in email report"
+                if all_scrape_responses:
+                    brands_processed += 1
+                    total_sent += brand_new
 
             if all_scraped_by_platform:
                 shared_by_brand[brand_name] = all_scraped_by_platform
@@ -837,6 +868,33 @@ async def background_upload_and_post(run_id: str, brands: dict[str, list[str]], 
         out_filepath = save_shared_posts_to_output(shared_by_brand, is_manual=False, out_filename=out_filename)
         out_name = Path(out_filepath).name
         _record_output_ownership(run_id, out_name)
+
+        if send_email:
+            total_urls = sum(len(v) for v in brands.values())
+            subject = (
+                f"ZDCURLCollector Daily Report — {datetime.now().strftime('%Y-%m-%d')} "
+                f"({total_sent} new posts)"
+            )
+            text_body, html_body = build_daily_report_email_bodies(
+                brand_results=brand_results,
+                brands_processed=brands_processed,
+                total_sent=total_sent,
+                total_urls=total_urls,
+                report_filename=out_name,
+            )
+            email_ok, email_detail = await send_daily_report_email(
+                subject=subject,
+                text_body=text_body,
+                html_body=html_body,
+                attachment_path=Path(out_filepath),
+            )
+            active_runs[run_id]["email_sent"] = email_ok
+            active_runs[run_id]["email_detail"] = email_detail
+            if not send_telegram and email_ok:
+                for u in pending_mark_urls:
+                    mark_sent(u)
+            if not email_ok:
+                logger.error(f"❌ Daily report email delivery failed: {email_detail}")
 
         active_runs[run_id]["status"] = "completed"
         active_runs[run_id]["state"] = "succeeded"
@@ -985,3 +1043,113 @@ async def extension_submit(payload: ExtensionSubmitRequest, request: Request):
         "duplicate_urls": duplicate_urls,
         "total_count": len(cleaned_urls),
     }
+
+
+# ── Scheduled Daily Master File + SMTP Email Automation ────────
+
+@router.post("/cron/daily-run")
+async def trigger_daily_run(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    owner_id: str = Depends(require_api_auth),
+):
+    """
+    Run the configured master brand/links file and email the generated report file over SMTP.
+    Designed to be called daily at 7:00 AM IST via GitHub Actions or authenticated dashboard trigger.
+    """
+    enforce_scrape_rate_limit(request)
+
+    smtp_cfg = get_smtp_config()
+    if not smtp_cfg["configured"]:
+        raise HTTPException(
+            status_code=500,
+            detail="SMTP email settings not configured (SMTP_USERNAME, SMTP_PASSWORD, EMAIL_TO)",
+        )
+
+    send_telegram = get_env_bool("DAILY_EMAIL_SEND_TELEGRAM", True)
+    if send_telegram and not os.getenv("TELEGRAM_CHANNEL_ID", "").strip():
+        send_telegram = False
+
+    content, source_label = get_daily_links_text()
+    if not content:
+        raise HTTPException(
+            status_code=404,
+            detail="No daily links file configured (set LINKS_FILE_B64 or upload daily links)",
+        )
+
+    brands = parse_txt_file(content)
+    if not brands:
+        raise HTTPException(status_code=400, detail="No valid URLs found in daily links source")
+
+    all_urls = [u for urls in brands.values() for u in urls]
+    _validate_urls_or_400(all_urls)
+    total_urls = len(all_urls)
+    max_posts = max(1, min(50, get_env_int("DAILY_RUN_MAX_POSTS", 1, 1)))
+
+    if _count_running_jobs() >= MAX_CONCURRENT_JOBS:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Maximum concurrent jobs ({MAX_CONCURRENT_JOBS}) already running. Try again shortly.",
+        )
+
+    fingerprint = _job_fingerprint(
+        {
+            "cron_daily": True,
+            "brands": {k: sorted(v) for k, v in brands.items()},
+            "max": max_posts,
+        }
+    )
+    if _has_duplicate_running_job(fingerprint):
+        raise HTTPException(
+            status_code=409,
+            detail="Daily batch scrape is already running",
+        )
+
+    run_id = f"run_daily_{secrets.token_hex(8)}"
+    add_active_run(run_id, total_urls, owner_id=owner_id, fingerprint=fingerprint)
+    active_runs[run_id]["total_brands"] = len(brands)
+    active_runs[run_id]["links_source"] = source_label
+    active_runs[run_id]["email_sent"] = None
+
+    logger.info(
+        f"⏰ [DAILY CRON {run_id}] Queued {len(brands)} brand(s), {total_urls} URLs from {source_label} "
+        f"(send_email=True, send_telegram={send_telegram})"
+    )
+
+    background_tasks.add_task(
+        _run_tracked_job,
+        run_id,
+        background_upload_and_post(
+            run_id,
+            brands,
+            max_posts,
+            send_email=True,
+            send_telegram=send_telegram,
+        ),
+    )
+
+    return {
+        "status": "running",
+        "run_id": run_id,
+        "brands": len(brands),
+        "total_urls": total_urls,
+        "links_source": source_label,
+        "message": "Daily scheduled scrape + email report started in the background.",
+    }
+
+
+@router.post("/cron/test-email")
+async def trigger_test_email(
+    request: Request,
+    owner_id: str = Depends(require_api_auth),
+):
+    """Explicit admin-triggered SMTP connectivity test email."""
+    enforce_scrape_rate_limit(request)
+    ok, detail = await send_daily_report_email(
+        subject="ZDCURLCollector — SMTP Test Notification",
+        text_body="Your ZDCURLCollector daily SMTP email configuration is active and verified.",
+        html_body="<p>Your <b>ZDCURLCollector</b> daily SMTP email configuration is active and verified.</p>",
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail=detail)
+    return {"status": "ok", "detail": detail}

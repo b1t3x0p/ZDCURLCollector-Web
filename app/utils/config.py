@@ -5,6 +5,8 @@ credential presence, scraping limits, and sanitized integration metadata.
 Never logs, prints, or returns secret values.
 """
 
+import base64
+import gzip
 import os
 import re
 from pathlib import Path
@@ -128,6 +130,55 @@ def get_scraping_limits() -> dict[str, int]:
     }
 
 
+def get_smtp_config() -> dict[str, Any]:
+    """Return SMTP configuration from environment (never logs credentials)."""
+    host = get_env_str("SMTP_HOST", "smtp.gmail.com")
+    username = get_env_str("SMTP_USERNAME")
+    raw_password = os.getenv("SMTP_PASSWORD", "")
+    # Gmail App Passwords are often copied with spaces ("xxxx xxxx xxxx xxxx").
+    password = "".join(raw_password.split()) if "gmail" in host.lower() else raw_password.strip()
+    sender = get_env_str("SMTP_FROM") or username
+    raw_to = get_env_str("EMAIL_TO") or username
+    recipients = [addr.strip() for addr in raw_to.split(",") if addr.strip()]
+    return {
+        "host": host,
+        "port": get_env_int("SMTP_PORT", 587, 1),
+        "username": username,
+        "password": password,
+        "from_addr": sender,
+        "recipients": recipients,
+        "configured": bool(host and username and password and recipients),
+    }
+
+
+def get_daily_links_text() -> tuple[str, str]:
+    """
+    Locate daily brand/platform links text from persisted override, local AllPlatFormLinks.txt,
+    or LINKS_FILE_B64 cloud environment variable (supports raw or gzipped base64).
+    Returns (content_text, source_label).
+    """
+    override_path = Path(get_env_str("DAILY_LINKS_PATH", "./data/daily_links.txt"))
+    local_master = Path("AllPlatFormLinks.txt")
+    for candidate, label in ((override_path, "daily_links_file"), (local_master, "AllPlatFormLinks.txt")):
+        if candidate.is_file():
+            text = candidate.read_text(encoding="utf-8", errors="ignore")
+            if text.strip():
+                return text, label
+
+    raw_b64 = get_env_str("LINKS_FILE_B64")
+    if raw_b64:
+        try:
+            raw_bytes = base64.b64decode(raw_b64.encode("ascii"), validate=True)
+            if raw_bytes.startswith(b"\x1f\x8b"):
+                raw_bytes = gzip.decompress(raw_bytes)
+            text = raw_bytes.decode("utf-8", errors="ignore")
+            if text.strip():
+                return text, "LINKS_FILE_B64"
+        except Exception:
+            return "", "LINKS_FILE_B64_INVALID"
+    return "", "missing"
+
+
 def get_integration_inventory() -> dict[str, dict[str, Any]]:
     """
     Build a complete secret-free configuration inventory across all integrations.
@@ -210,6 +261,20 @@ def get_integration_inventory() -> dict[str, dict[str, Any]]:
                 k for k in ("RENDER_API_KEY", "RENDER_EXTERNAL_URL", "PORT") if get_env_str(k)
             ],
             "missing_vars": [] if get_env_str("RENDER_API_KEY") else ["RENDER_API_KEY"],
+        },
+        "smtp": {
+            "configured": bool(get_smtp_config()["configured"]),
+            "present_vars": [
+                k for k in ("SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_TO") if get_env_str(k)
+            ],
+            "missing_vars": [
+                k for k in ("SMTP_USERNAME", "SMTP_PASSWORD") if not get_env_str(k)
+            ],
+        },
+        "daily_automation": {
+            "configured": bool(get_daily_links_text()[0]) and bool(get_smtp_config()["configured"]),
+            "links_source": get_daily_links_text()[1],
+            "send_telegram": get_env_bool("DAILY_EMAIL_SEND_TELEGRAM", True),
         },
     }
     return inventory

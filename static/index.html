@@ -779,6 +779,11 @@ https://www.pinterest.com/username/"></textarea>
                     <span class="btn-text">🚀 Upload, Scrape & Send to Telegram</span>
                 </button>
 
+                <button class="btn" id="btn-daily-cron" onclick="handleDailyCronRun()" style="margin-top: 10px; background: rgba(6, 182, 212, 0.14); border: 1px solid rgba(6, 182, 212, 0.35); color: var(--accent-cyan);">
+                    <span class="spinner"></span>
+                    <span class="btn-text">📧 Run Master File & Email Daily Report</span>
+                </button>
+
                 <div class="results-area" id="results-upload"></div>
             </div>
 
@@ -913,6 +918,13 @@ https://facebook.com/other</pre>
                 const items = [
                     { name: 'TELEGRAM', status: data.telegram?.status || 'NOT_TESTED', meta: data.telegram?.detail || '' },
                     { name: 'APIFY POOL', status: data.apify?.status || 'NOT_TESTED', meta: data.apify?.detail || '' },
+                    {
+                        name: 'SMTP EMAIL',
+                        status: data.smtp?.status || 'DISCONNECTED',
+                        meta: data.daily_automation?.links_source
+                            ? `Daily source: ${data.daily_automation.links_source}`
+                            : 'Configure SMTP vars',
+                    },
                 ];
                 Object.entries(data.platforms || {}).forEach(([plat, info]) => {
                     const st = info.status || 'NOT_TESTED';
@@ -1209,6 +1221,35 @@ https://facebook.com/other</pre>
             }
         }
 
+        async function handleDailyCronRun() {
+            const btn = document.getElementById('btn-daily-cron');
+            btn.classList.add('loading');
+            btn.disabled = true;
+
+            const progressBar = document.getElementById('progress-upload');
+            const progressFill = document.getElementById('progress-fill-upload');
+            progressBar.classList.add('active');
+
+            const resultsArea = document.getElementById('results-upload');
+            resultsArea.innerHTML = '';
+
+            showToast('Starting master links daily scrape + SMTP email...', 'info');
+
+            try {
+                const response = await apiFetch('/api/cron/daily-run', { method: 'POST' });
+                const data = await parseJSONResponse(response);
+                if (data.run_id) {
+                    pollStatus(data.run_id, progressFill, progressBar, resultsArea, btn, true);
+                } else {
+                    showToast('Error: Missing run_id in response', 'error');
+                    resetButtonState(btn, progressBar, progressFill);
+                }
+            } catch (err) {
+                showToast('Daily run error: ' + err.message, 'error');
+                resetButtonState(btn, progressBar, progressFill);
+            }
+        }
+
         // ── File Upload Scrape ───────────────────────────
         async function handleFileUpload() {
             const file = fileInput.files[0];
@@ -1252,6 +1293,35 @@ https://facebook.com/other</pre>
                 }
             } catch (err) {
                 showToast('Network error: ' + err.message, 'error');
+                resetButtonState(btn, progressBar, progressFill);
+            }
+        }
+
+        async function handleDailyCronRun() {
+            const btn = document.getElementById('btn-daily-cron');
+            btn.classList.add('loading');
+            btn.disabled = true;
+
+            const progressBar = document.getElementById('progress-upload');
+            const progressFill = document.getElementById('progress-fill-upload');
+            progressBar.classList.add('active');
+
+            const resultsArea = document.getElementById('results-upload');
+            resultsArea.innerHTML = '';
+
+            showToast('Starting master links daily scrape + SMTP email...', 'info');
+
+            try {
+                const response = await apiFetch('/api/cron/daily-run', { method: 'POST' });
+                const data = await parseJSONResponse(response);
+                if (data.run_id) {
+                    pollStatus(data.run_id, progressFill, progressBar, resultsArea, btn, true);
+                } else {
+                    showToast('Error: Missing run_id in response', 'error');
+                    resetButtonState(btn, progressBar, progressFill);
+                }
+            } catch (err) {
+                showToast('Daily run error: ' + err.message, 'error');
                 resetButtonState(btn, progressBar, progressFill);
             }
         }
