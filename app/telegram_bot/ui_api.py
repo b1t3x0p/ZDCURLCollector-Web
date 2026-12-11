@@ -1051,11 +1051,12 @@ async def extension_submit(payload: ExtensionSubmitRequest, request: Request):
 async def trigger_daily_run(
     request: Request,
     background_tasks: BackgroundTasks,
+    max_brands: Optional[int] = None,
     owner_id: str = Depends(require_api_auth),
 ):
     """
     Run the configured master brand/links file and email the generated report file over SMTP.
-    Designed to be called daily at 7:00 AM IST via GitHub Actions or authenticated dashboard trigger.
+    Optional max_brands limits the run to the first N brands (useful for 1-brand live verification).
     """
     enforce_scrape_rate_limit(request)
 
@@ -1080,6 +1081,11 @@ async def trigger_daily_run(
     brands = parse_txt_file(content)
     if not brands:
         raise HTTPException(status_code=400, detail="No valid URLs found in daily links source")
+
+    if max_brands is not None:
+        if max_brands < 1:
+            raise HTTPException(status_code=400, detail="max_brands must be >= 1")
+        brands = dict(list(brands.items())[:max_brands])
 
     all_urls = [u for urls in brands.values() for u in urls]
     _validate_urls_or_400(all_urls)

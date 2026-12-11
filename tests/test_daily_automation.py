@@ -183,3 +183,32 @@ def test_cron_daily_run_endpoint_and_email_report(daily_env, monkeypatch):
     assert emailed[0][1] is not None and emailed[0][1].exists()
     assert "https://www.youtube.com/shorts/daily1" in emailed[0][2]
     assert not dedup_mod.is_new("https://www.youtube.com/shorts/daily1")
+
+
+def test_cron_daily_run_max_brands_slices_cleanly(daily_env, monkeypatch):
+    from app import main as app_main
+    from app.models.schemas import ScrapeResponse
+    from app.telegram_bot import ui_api as ui_mod
+
+    raw_txt = (
+        "BrandOne:\nhttps://www.youtube.com/@brandone\n\n"
+        "BrandTwo:\nhttps://www.youtube.com/@brandtwo\n"
+    )
+    monkeypatch.setenv("LINKS_FILE_B64", base64.b64encode(raw_txt.encode("utf-8")).decode("ascii"))
+    client = TestClient(app_main.app)
+    headers = {"Authorization": "Bearer DailyBearerToken!2026"}
+
+    with patch.object(
+        ui_mod,
+        "scrape_profile",
+        new=AsyncMock(return_value=ScrapeResponse(platform="youtube", profile_url="https://www.youtube.com/@brandone", posts_found=0, posts=[])),
+    ), patch.object(
+        ui_mod,
+        "send_daily_report_email",
+        new=AsyncMock(return_value=(True, "Email sent to dest@example.com")),
+    ), patch("asyncio.sleep", new=AsyncMock()):
+        resp = client.post("/api/cron/daily-run?max_brands=1", headers=headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["brands"] == 1
+        assert body["total_urls"] == 1
