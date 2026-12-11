@@ -11,6 +11,11 @@ on:
         required: false
         default: ''
         type: string
+      send_telegram:
+        description: 'Send posts to Telegram during this run (true/false)'
+        required: false
+        default: 'true'
+        type: string
 
 concurrency:
   group: zdcurl-daily-run
@@ -40,6 +45,7 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
           MAX_BRANDS: ${{ github.event.inputs.max_brands || '' }}
+          SEND_TELEGRAM: ${{ github.event.inputs.send_telegram || 'true' }}
         run: |
           python3 - <<'PY'
           import html
@@ -99,9 +105,12 @@ jobs:
               print("ERROR: Render service did not respond to /health in time.", file=sys.stderr)
               sys.exit(1)
 
-          # 2. Trigger daily batch run on Render (GitHub Actions handles SMTP over port 587)
+          # 2. Trigger daily batch run on Render (GitHub Actions handles SMTP)
           max_brands = os.environ.get("MAX_BRANDS", "").strip()
+          send_tg = os.environ.get("SEND_TELEGRAM", "true").strip().lower()
           cron_path = "/api/cron/daily-run?send_email=false"
+          if send_tg in ("true", "false"):
+              cron_path += f"&send_telegram={send_tg}"
           if max_brands.isdigit() and int(max_brands) >= 1:
               cron_path += f"&max_brands={int(max_brands)}"
           try:
@@ -200,12 +209,27 @@ jobs:
               msg.add_attachment(report_bytes, maintype="text", subtype="plain", filename=output_name)
 
           ctx = ssl.create_default_context()
-          with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
-              server.ehlo()
-              server.starttls(context=ctx)
-              server.ehlo()
-              server.login(smtp_user, smtp_pass)
-              server.send_message(msg)
+          last_err = None
+          for mode, port in (("ssl", 465), ("starttls", 587)):
+              try:
+                  if mode == "ssl":
+                      with smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=30, context=ctx) as server:
+                          server.login(smtp_user, smtp_pass)
+                          server.send_message(msg)
+                  else:
+                      with smtplib.SMTP("smtp.gmail.com", port, timeout=30) as server:
+                          server.ehlo()
+                          server.starttls(context=ctx)
+                          server.ehlo()
+                          server.login(smtp_user, smtp_pass)
+                          server.send_message(msg)
+                  print(f"Daily report emailed successfully via {mode}:{port} with attachment {output_name}.")
+                  last_err = None
+                  break
+              except Exception as exc:
+                  last_err = exc
+                  print(f"SMTP {mode}:{port} failed: {type(exc).__name__}: {exc}")
 
-          print(f"Daily report emailed successfully with attachment {output_name}.")
+          if last_err is not None:
+              raise last_err
           PY

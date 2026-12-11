@@ -1053,6 +1053,7 @@ async def trigger_daily_run(
     background_tasks: BackgroundTasks,
     max_brands: Optional[int] = None,
     send_email: bool = True,
+    send_telegram: Optional[bool] = None,
     owner_id: str = Depends(require_api_auth),
 ):
     """
@@ -1070,7 +1071,8 @@ async def trigger_daily_run(
                 detail="SMTP email settings not configured (SMTP_USERNAME, SMTP_PASSWORD, EMAIL_TO)",
             )
 
-    send_telegram = get_env_bool("DAILY_EMAIL_SEND_TELEGRAM", True)
+    if send_telegram is None:
+        send_telegram = get_env_bool("DAILY_EMAIL_SEND_TELEGRAM", True)
     if send_telegram and not os.getenv("TELEGRAM_CHANNEL_ID", "").strip():
         send_telegram = False
 
